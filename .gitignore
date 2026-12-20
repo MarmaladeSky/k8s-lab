@@ -1,0 +1,7 @@
+.secrets/
+terraform/.terraform/
+terraform/*.tfstate*
+terraform/images/
+router/result
+router/dhcp-hosts.json
+router/admin.pub
