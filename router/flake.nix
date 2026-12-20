@@ -38,6 +38,27 @@
             };
           };
 
+          services.haproxy = {
+            enable = true;
+
+            config =
+              let
+                controlPlanes = builtins.fromJSON (builtins.readFile ./control-planes.json);
+                servers = nixpkgs.lib.mapAttrsToList (name: ip: "server ${name} ${ip}:6443 check") controlPlanes;
+              in
+              ''
+                listen kubernetes-api
+                  bind 0.0.0.0:6443
+                  mode tcp
+                  balance roundrobin
+                  timeout connect 5s
+                  timeout client 1h
+                  timeout server 1h
+
+                  ${nixpkgs.lib.concatStringsSep "\n  " servers}
+              '';
+          };
+
           users.users.root.openssh.authorizedKeys.keyFiles = [
             ./admin.pub
           ];
@@ -62,11 +83,17 @@
               name:
               if name == "wan" then
                 {
-                  allowedTCPPorts = [ 22 ];
+                  allowedTCPPorts = [
+                    22
+                    6443
+                  ];
                 }
               else
                 {
-                  allowedTCPPorts = [ 53 ];
+                  allowedTCPPorts = [
+                    53
+                    6443
+                  ];
                   allowedUDPPorts = [
                     53
                     67

@@ -5,3 +5,4 @@ terraform/images/
 router/result
 router/dhcp-hosts.json
 router/admin.pub
+/router/control-planes.json

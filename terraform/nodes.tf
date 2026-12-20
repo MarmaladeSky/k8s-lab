@@ -61,4 +61,9 @@ locals {
     for name, node in local.nodes :
     name => cidrhost(local.availability_zones[node.az].cidr, node.hostnum)
   }
+
+  active_nodes = {
+    for name, node in local.nodes :
+    name => node if node.role == "controlplane"
+  }
 }
