@@ -12,3 +12,15 @@ output "control_planes" {
     if node.role == "controlplane"
   }
 }
+
+output "node_topology" {
+  value = {
+    for name, node in local.active_nodes :
+    name => {
+      ip     = local.node_ips[name]
+      region = local.region
+      zone   = node.az
+    }
+  }
+}
+

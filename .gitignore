@@ -9,3 +9,5 @@
 /infrastructure/router/control-planes.json
 /infrastructure/router/admin.pub
 
+/cluster/talos/topology.json
+
