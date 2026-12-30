@@ -53,7 +53,7 @@ Use the lab key for Git over SSH.
 
 ```bash
 export GIT_SSH_COMMAND="ssh -i $PWD/.secrets/k8s-lab -o IdentitiesOnly=yes -o UserKnownHostsFile=$PWD/.secrets/known_hosts"
-git clone forgejo@192.168.100.10:lab-admin/example.git
+git clone forgejo@192.168.100.10:lab-admin/nginx-example.git ../nginx-example
 ```
 
 ### Image cache
@@ -66,10 +66,15 @@ delete the file after `destroy`.
 ## Crow CI
 
 The Forgejo VM (4 vCPUs, 6 GiB RAM) also runs Crow and one Docker agent.
-`./browser.sh` opens Forgejo and `https://ci.lab.test:8443`. Sign in to Crow
-with Forgejo as `lab-admin` and authorize the application. Enable a repository
-in Crow to register its webhook. Only enable trusted repositories on this
-shared VM. The agent runs one workflow at a time.
+`./browser.sh` opens Forgejo and `https://ci.lab.test:8443`. Sign in through
+Forgejo as `lab-admin`. Only enable trusted repositories on this shared VM.
+The agent runs one workflow at a time.
+
+Deployment creates `lab-admin/nginx-example` from [nginx-example/](nginx-example/)
+and waits for the first CI result. On every push, [Crow](nginx-example/.crow.yml)
+validates the HTML, checks the Nginx configuration and compares the HTTP response
+with `index.html`. Check the commit status in Forgejo. The Kubernetes deployment
+still uses the public Nginx image.
 
 ## Argo CD
 
@@ -254,6 +259,7 @@ read -rsp 'Forgejo password: ' password
 (umask 077 && printf '%s\n' "$password" > .secrets/forgejo-admin-password)
 unset password
 python3 -c 'import deploy; deploy.start_crow_server(); deploy.start_crow_agent()'
+python3 -c 'import deploy; deploy.setup_nginx_example()'
 ```
 
 ### 5. Reach the Talos nodes

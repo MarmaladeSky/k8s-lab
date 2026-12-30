@@ -1,0 +1,17 @@
+when:
+  - event: push
+
+steps:
+  - name: validate-html
+    image: ghcr.io/validator/validator@sha256:6121015cf8ba2303452d8149f2a720f99116b6ee21c739df906c65d3298229ea
+    commands:
+      - vnu --errors-only index.html
+
+  - name: serve-page
+    image: docker.io/library/nginx:1.29-alpine
+    commands:
+      - cp index.html /usr/share/nginx/html/index.html
+      - nginx -t
+      - nginx
+      - curl --fail --silent --show-error --retry 5 --retry-connrefused http://127.0.0.1/ -o /tmp/page.html
+      - cmp index.html /tmp/page.html

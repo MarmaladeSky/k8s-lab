@@ -1,5 +1,6 @@
 """Exercise deploy.py in disposable directories. All external commands are fakes."""
 
+import base64
 import importlib.util
 import json
 import shutil
@@ -22,13 +23,19 @@ class DeploymentTests(unittest.TestCase):
         spec.loader.exec_module(self.lab)
         for directory in (self.lab.TF, self.lab.ROUTER, self.lab.GIT, self.lab.TALOS):
             directory.mkdir(parents=True)
+        self.lab.EXAMPLE.mkdir()
+        for name in ("index.html", "Dockerfile", ".crow.yml"):
+            (self.lab.EXAMPLE / name).write_text(f"sample {name}\n")
 
         self.commands = []
         self.inputs = []
+        self.forgejo_posts = {}
         self.missing = set()
         self.domains = []
         self.fail_apply = False
         self.oauth = {"client_id": "test-client", "client_secret": "test-oauth-secret"}
+        self.crow_config = 'window.CROW_CSRF = "test-csrf";'
+        self.ci_status = "success"
         self.disk_size = 20 * 1024**3
         self.install = {"phase": "installed"}
         self.reboot_pending = False
@@ -44,6 +51,9 @@ class DeploymentTests(unittest.TestCase):
         lab = self.lab
         self.commands.append(args)
         self.inputs.append(kwargs.get("input"))
+        if args[0] == "curl" and "--config" in args:
+            payload = kwargs["input"].splitlines()[1].removeprefix("json = ")
+            self.forgejo_posts[args[-1]] = json.loads(json.loads(payload))
         result = ""
         if args[0] == "virsh" and "list" in args:
             result = "\n".join(self.domains)
@@ -53,6 +63,21 @@ class DeploymentTests(unittest.TestCase):
             result = lab.ROUTER_IP
         elif args[0] == "curl" and args[-1].endswith("/user/applications/oauth2"):
             result = json.dumps(self.oauth)
+        elif args[0] == "curl" and args[-1].endswith("/user/repos"):
+            result = '{"id": 42}'
+        elif args[0] == "curl" and args[-1].endswith("/authorize"):
+            result = (
+                "https://git.lab.test/login/oauth/authorize?client_id=test-client"
+                "&state=test-state&redirect_uri=https%3A%2F%2Fci.lab.test%3A8443%2Fauthorize"
+            )
+        elif args[0] == "curl" and args[-1].endswith("/web-config.js"):
+            result = self.crow_config
+        elif args[0] == "curl" and args[-1].endswith("/repos?forge_remote_id=42"):
+            result = '{"active": true}'
+        elif args[0] == "curl" and args[-1].endswith("/nginx-example/contents"):
+            result = '{"commit":{"sha":"abc123"}}'
+        elif args[0] == "curl" and args[-1].endswith("/nginx-example/commits/abc123/status"):
+            result = json.dumps({"statuses": [{"context": "ci/crow/push/test", "status": self.ci_status}]})
         elif args[0] == "ssh-keygen":
             if "-y" in args:
                 result = "derived public key"
@@ -166,6 +191,7 @@ class DeploymentTests(unittest.TestCase):
             "install_argocd",
             "push_repository",
             "deploy_nginx",
+            "setup_nginx_example",
         ):
             with self.subTest(step=step):
                 original = getattr(lab, step)
@@ -202,8 +228,7 @@ class DeploymentTests(unittest.TestCase):
         lab = self.lab
         lab.deploy(yes=True)
         self.assertEqual((lab.GIT / "root-ca.crt").read_bytes(), lab.ROOT_CA.read_bytes())
-        oauth = next(cmd for cmd in self.commands if str(cmd[-1]).endswith("/applications/oauth2"))
-        application = json.loads(oauth[oauth.index("--json") + 1])
+        application = self.forgejo_posts["https://git.lab.test/api/v1/user/applications/oauth2"]
         self.assertTrue(application["confidential_client"])
         self.assertEqual(application["redirect_uris"], ["https://ci.lab.test:8443/authorize"])
         self.assertIn(f"key {lab.CI_NAME}\ncertificate {lab.CI_NAME}\n", self.inputs)
@@ -222,6 +247,56 @@ class DeploymentTests(unittest.TestCase):
         self.lab.destroy(yes=True)
         self.assert_persistent_secrets()
 
+    def test_example_is_enabled_before_first_push(self):
+        lab = self.lab
+        (lab.EXAMPLE / "private.txt").touch()
+        lab.deploy(yes=True)
+        urls = [cmd[-1] for cmd in self.commands if cmd[0] == "curl"]
+        activate = f"{lab.CI_URL}/api/v1/repos?forge_remote_id=42"
+        contents = (
+            f"https://{lab.GIT_NAME}/api/v1/repos/lab-admin/nginx-example/contents"
+        )
+        self.assertLess(urls.index(activate), urls.index(contents))
+        self.assertIn("X-CSRF-TOKEN: test-csrf\n", self.inputs)
+        self.assertNotIn("test-csrf", str(self.commands))
+        self.assertNotIn("test-state", str(self.commands))
+        self.assertTrue(any(data and "granted=true" in data for data in self.inputs))
+        payload = self.forgejo_posts[contents]
+        self.assertEqual(payload["branch"], "master")
+        files = {f["path"]: base64.b64decode(f["content"]) for f in payload["files"]}
+        self.assertEqual(set(files), {"index.html", "Dockerfile", ".crow.yml"})
+        for name, data in files.items():
+            self.assertEqual(data, (lab.EXAMPLE / name).read_bytes())
+
+    def test_crow_sign_in_failure_stops_before_upload(self):
+        self.crow_config = 'window.CROW_CSRF = "";'
+        with self.assertRaisesRegex(RuntimeError, "Crow sign-in"):
+            self.lab.deploy(yes=True)
+        self.assertNotIn("nginx-example/contents", str(self.commands))
+        self.lab.destroy(yes=True)
+        self.assert_persistent_secrets()
+
+    def test_failed_example_check_is_reported(self):
+        self.ci_status = "failure"
+        with self.assertRaisesRegex(RuntimeError, "nginx-example CI failure"):
+            self.lab.deploy(yes=True)
+        self.lab.destroy(yes=True)
+        self.assert_persistent_secrets()
+
+    def test_waits_for_crow_even_if_another_check_passes(self):
+        responses = [
+            '{"statuses": null}',
+            '{"statuses": [{"context": "other", "status": "success"}]}',
+            '{"statuses": [{"context": "ci/crow/push/test", "status": "pending"}]}',
+            '{"statuses": [{"context": "ci/crow/push/test", "status": "success"}]}',
+        ]
+        with (
+            patch.object(self.lab, "output", side_effect=responses),
+            patch("time.sleep") as sleep,
+        ):
+            self.lab.wait_for_example_ci("abc123")
+        self.assertEqual(sleep.call_count, 3)
+
     def test_forgejo_password_survives_destroy_and_is_reused(self):
         lab = self.lab
         lab.deploy(yes=True)
@@ -238,7 +313,8 @@ class DeploymentTests(unittest.TestCase):
         lab.FORGEJO_PASSWORD.write_text(password)
         lab.deploy(yes=True)
         self.assertIn(password + "\n", self.inputs)
-        self.assertIn('user = "lab-admin:test \\"quoted\\" \\\\ password"\n', self.inputs)
+        expected = 'user = "lab-admin:test \\"quoted\\" \\\\ password"\n'
+        self.assertTrue(any(data and data.startswith(expected) for data in self.inputs))
         lab.destroy(yes=True)
         self.assertEqual(lab.FORGEJO_PASSWORD.read_text(), password)
 

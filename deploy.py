@@ -2,9 +2,11 @@
 """Create or remove the local KVM lab. Run from any working directory."""
 
 import argparse
+import base64
 import fcntl
 import json
 import os
+import re
 import secrets
 import shlex
 import shutil
@@ -15,6 +17,7 @@ import time
 from contextlib import contextmanager
 from ipaddress import ip_network
 from pathlib import Path
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 ROOT = Path(__file__).resolve().parent
 TF = ROOT / "infrastructure/terraform"
@@ -41,6 +44,8 @@ GIT_NAME = "git.lab.test"
 CI_NAME = "ci.lab.test"
 CI_URL = f"https://{CI_NAME}:8443"
 FORGEJO_ADMIN = "lab-admin"
+EXAMPLE = ROOT / "nginx-example"
+EXAMPLE_API = f"/api/v1/repos/{FORGEJO_ADMIN}/nginx-example"
 MANAGEMENT_DNS = "192.168.100.1"
 MANAGEMENT_HOST_IP = "192.168.100.2"
 CONTROL_PLANES = ("cp-1", "cp-2", "cp-3")
@@ -98,6 +103,7 @@ def deploy(yes):
     install_argocd()
     push_repository()
     deploy_nginx()
+    setup_nginx_example()
     print(f"Lab ready. Connect with kubectl --kubeconfig {KUBECONFIG} get nodes")
 
 
@@ -425,9 +431,11 @@ def create_forgejo_admin(host):
 
 def forgejo_post(path, body):
     password = forgejo_password().replace("\\", "\\\\").replace('"', '\\"')
+    # Keep the request body out of process arguments and command failure logs.
+    payload = json.dumps(body)
     return output(
-        *forgejo_request(path, "--config", "-", "--json", json.dumps(body)),
-        input=f'user = "{FORGEJO_ADMIN}:{password}"\n',
+        *forgejo_request(path, "--config", "-"),
+        input=f'user = "{FORGEJO_ADMIN}:{password}"\njson = {json.dumps(payload)}\n',
     )
 
 
@@ -500,6 +508,123 @@ def start_crow_agent():
     host = f"root@{GIT_IP}"
     run(*SSH, host, "systemctl start docker-crow-agent")
     wait_for("Crow CI agent", *SSH, host, "curl -fsS http://127.0.0.1:3000/healthz")
+
+
+def enable_crow_repository(repo_id):
+    """Crow registers the webhook with the repository owner's Forgejo OAuth session."""
+    print("Enabling nginx-example in Crow CI")
+    git_url = f"https://{GIT_NAME}"
+    with tempfile.TemporaryDirectory(dir=SECRETS) as folder:
+        cookies = Path(folder) / "cookies"
+        session = (
+            "curl",
+            "-q",
+            "-fsS",
+            "--max-time",
+            "60",
+            "--proto",
+            "=https",
+            "--cacert",
+            ROOT_CA,
+            "--resolve",
+            f"{GIT_NAME}:443:{GIT_IP}",
+            "--resolve",
+            f"{CI_NAME}:8443:{GIT_IP}",
+            "--cookie",
+            cookies,
+            "--cookie-jar",
+            cookies,
+        )
+        output(
+            *session,
+            "--data-binary",
+            "@-",
+            f"{git_url}/user/login",
+            input=urlencode(
+                {"user_name": FORGEJO_ADMIN, "password": forgejo_password()}
+            ),
+        )
+
+        # Forgejo redirects straight back to Crow if consent was already given.
+        destination = output(
+            *session,
+            "--location",
+            "--output",
+            "/dev/null",
+            "--write-out",
+            "%{url_effective}",
+            f"{CI_URL}/authorize",
+        )
+        if destination.startswith(f"{git_url}/login/oauth/authorize?"):
+            grant = dict(parse_qsl(urlsplit(destination).query))
+            if grant.get("redirect_uri") != f"{CI_URL}/authorize":
+                raise RuntimeError("Unexpected Crow OAuth redirect")
+            output(
+                *session,
+                "--location",
+                "--data-binary",
+                "@-",
+                f"{git_url}/login/oauth/grant",
+                input=urlencode(grant | {"granted": "true"}),
+            )
+
+        config = output(*session, f"{CI_URL}/web-config.js")
+        csrf = re.search(r'window\.CROW_CSRF = "([^"]+)";', config)
+        if not csrf:
+            raise RuntimeError("Crow sign-in through Forgejo failed")
+        result = output(
+            *session,
+            "--request",
+            "POST",
+            "--header",
+            "@-",
+            f"{CI_URL}/api/v1/repos?forge_remote_id={repo_id}",
+            input=f"X-CSRF-TOKEN: {csrf.group(1)}\n",
+        )
+        if not json.loads(result).get("active"):
+            raise RuntimeError("Crow did not enable nginx-example")
+
+
+def setup_nginx_example():
+    print("Creating the nginx-example repository in Forgejo")
+    files = [
+        {
+            "operation": "create",
+            "path": name,
+            "content": base64.b64encode((EXAMPLE / name).read_bytes()).decode(),
+        }
+        for name in ("index.html", "Dockerfile", ".crow.yml")
+    ]
+    repo = forgejo_post(
+        "/api/v1/user/repos", {"name": "nginx-example", "default_branch": "master"}
+    )
+    enable_crow_repository(json.loads(repo)["id"])
+
+    # Submit the whole template in one push after the webhook is registered.
+    result = forgejo_post(
+        f"{EXAMPLE_API}/contents",
+        {"branch": "master", "message": "Serve the lab map with Nginx", "files": files},
+    )
+    wait_for_example_ci(json.loads(result)["commit"]["sha"])
+
+
+def wait_for_example_ci(commit):
+    print("Waiting for the first nginx-example check in Forgejo")
+    deadline = time.monotonic() + 600
+    while time.monotonic() < deadline:
+        path = f"{EXAMPLE_API}/commits/{commit}/status"
+        response = output(*forgejo_request(path, "--max-time", "15"))
+        for check in json.loads(response).get("statuses") or []:
+            if not check["context"].startswith("ci/crow/push/"):
+                continue
+            if check["status"] == "success":
+                return
+            if check["status"] != "pending":
+                raise RuntimeError(
+                    f"nginx-example CI {check['status']}. Check {CI_URL}"
+                )
+        time.sleep(5)
+    raise RuntimeError(f"Timed out waiting for nginx-example CI. Check {CI_URL}")
 
 
 # Talos and Kubernetes
