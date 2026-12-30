@@ -40,7 +40,7 @@ KVM host
 │   ├── Git and CI       Forgejo · Crow CI server
 │   ├── CI runner        Crow CI agent and isolated builds
 │   ├── Artifacts        Harbor · Nexus
-│   ├── Identity         Authentik · OpenBao · step-ca
+│   ├── Identity         Authentik · OpenBao
 │   ├── Storage          SeaweedFS · backup repositories
 │   └── Monitoring       Grafana · VictoriaMetrics · Loki · Alertmanager · Uptime Kuma
 └── Talos Kubernetes
@@ -64,12 +64,11 @@ Each phase has a check that can be performed entirely inside the lab. The
 [technology catalog](#technology-catalog) lists options for later experiments.
 
 - [ ] **1. Foundation.** Verify the [lab storage pool](#lab-storage-pool)
-  location, check time synchronization on the nodes and set up the internal
-  CA. Check host and node access to management services and preserve SSH and
-  Kubernetes API access.
-- [ ] **2. Development platform.** Bootstrap Forgejo, Harbor and package mirrors
-  from local media. Clone a repository, pull a base image and install build
-  dependencies from a clean VM with internet access blocked.
+  location and time synchronization on the nodes. Check host and node access to
+  management services and preserve SSH and Kubernetes API access.
+- [ ] **2. Development platform.** Create the root CA. Bootstrap Forgejo, Harbor
+  and package mirrors from local media. Clone a repository, pull a base image
+  and install build dependencies from a clean VM with internet access blocked.
 - [ ] **3. CI/CD.** Connect Crow CI to Forgejo, isolate the runner and
   bootstrap Argo CD. Deploy an Nginx example through a Git change and verify
   that reverting the change restores the previous version.
@@ -133,7 +132,7 @@ Kubernetes zones. Open specific paths as services need them.
 The router serves `lab.test` at `192.168.100.1`. Leave the host resolver
 unchanged. Distribute the internal CA certificate to the
 host, VMs, Talos nodes, build tools and workloads that need it. Keep the root
-signing key offline within the lab.
+signing key in `.secrets/` on the host.
 
 | Proposed name       | Destination                                                     |
 | ------------------- | --------------------------------------------------------------- |
@@ -300,7 +299,7 @@ different operator.
 | Directory service              | FreeIPA                   | OpenLDAP                 | LLDAP                         |
 | Secrets management             | OpenBao                   | HashiCorp Vault          | Infisical                     |
 | Kubernetes secrets integration | External Secrets Operator | Secrets Store CSI Driver | SOPS + age                    |
-| Internal certificate authority | step-ca                   | OpenBao PKI              | EJBCA Community               |
+| Internal certificate authority | step-cli                  | step-ca                  | OpenBao PKI                   |
 | Password manager               | Vaultwarden               | Passbolt                 | Self-hosted Bitwarden         |
 | Runtime security               | Falco                     | Tetragon                 | KubeArmor                     |
 | Artifact signing               | Cosign with local keys    | Notation                 | GPG signatures                |
