@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from collections import defaultdict
 from pathlib import Path
 from unittest.mock import call, patch
 
@@ -26,18 +27,27 @@ class DeploymentTests(unittest.TestCase):
         self.lab.EXAMPLE.mkdir()
         for name in ("index.html", "Dockerfile", ".crow.yml"):
             (self.lab.EXAMPLE / name).write_text(f"sample {name}\n")
+        manifest = self.lab.GITOPS / self.lab.NGINX_MANIFEST
+        manifest.parent.mkdir(parents=True)
+        manifest.write_text("image: docker.io/library/nginx:1.29-alpine\n")
 
         self.commands = []
         self.inputs = []
-        self.json_posts = {}
+        self.json_posts = defaultdict(list)
         self.missing = set()
         self.domains = []
         self.fail_apply = False
         self.oauth = {"client_id": "test-client", "client_secret": "test-oauth-secret"}
         self.crow_config = 'window.CROW_CSRF = "test-csrf";'
         self.ci_status = "success"
-        self.package_token = "test-package-token"
+        self.tokens = {"lab-admin": "test-package-token", "gitops-bot": "test-gitops-token"}
+        self.pull_request = {
+            "state": "open",
+            "user": {"login": "gitops-bot"},
+            "html_url": "https://git.lab.test/lab-admin/gitops/pulls/1",
+        }
         self.image_ref = "git.lab.test/lab-admin/nginx-example@sha256:" + "a" * 64
+        self.proposed_image = self.image_ref
         self.image_revision = "abc123"
         self.served_page = (self.lab.EXAMPLE / "index.html").read_text()
         self.disk_size = 20 * 1024**3
@@ -57,7 +67,7 @@ class DeploymentTests(unittest.TestCase):
         self.inputs.append(kwargs.get("input"))
         if args[0] == "curl" and "--config" in args:
             payload = kwargs["input"].splitlines()[1].removeprefix("json = ")
-            self.json_posts[args[-1]] = json.loads(json.loads(payload))
+            self.json_posts[args[-1]].append(json.loads(json.loads(payload)))
         result = ""
         if args[0] == "virsh" and "list" in args:
             result = "\n".join(self.domains)
@@ -78,9 +88,13 @@ class DeploymentTests(unittest.TestCase):
             result = self.crow_config
         elif args[0] == "curl" and args[-1].endswith("/repos?forge_remote_id=42"):
             result = '{"active": true, "id": 7}'
-        elif args[0] == "curl" and args[-1].endswith("/users/lab-admin/tokens"):
-            result = json.dumps({"sha1": self.package_token})
-        elif args[0] == "curl" and args[-1].endswith("/nginx-example/contents"):
+        elif args[0] == "curl" and args[-1].endswith("/tokens"):
+            result = json.dumps({"sha1": self.tokens[args[-1].split("/")[-2]]})
+        elif args[0] == "curl" and args[-1].endswith("/gitops/pulls/master/nginx-example-abc123"):
+            result = json.dumps(self.pull_request)
+        elif args[0] == "curl" and args[-1].endswith("/nginx.yaml?ref=nginx-example-abc123"):
+            result = f"          image: {self.proposed_image}\n"
+        elif args[0] == "curl" and args[-1].endswith("/contents"):
             result = '{"commit":{"sha":"abc123"}}'
         elif args[0] == "curl" and args[-1].endswith("/nginx-example/commits/abc123/status"):
             result = json.dumps({"statuses": [{"context": "ci/crow/push/test", "status": self.ci_status}]})
@@ -200,9 +214,11 @@ class DeploymentTests(unittest.TestCase):
             "install_cloudnative_pg",
             "deploy_postgres",
             "install_argocd",
-            "push_repository",
+            "setup_gitops_repository",
             "deploy_nginx",
+            "setup_gitops_bot",
             "setup_nginx_example",
+            "verify_deployment_pr",
         ):
             with self.subTest(step=step):
                 original = getattr(lab, step)
@@ -239,7 +255,7 @@ class DeploymentTests(unittest.TestCase):
         lab = self.lab
         lab.deploy(yes=True)
         self.assertEqual((lab.GIT / "root-ca.crt").read_bytes(), lab.ROOT_CA.read_bytes())
-        application = self.json_posts["https://git.lab.test/api/v1/user/applications/oauth2"]
+        [application] = self.json_posts["https://git.lab.test/api/v1/user/applications/oauth2"]
         self.assertTrue(application["confidential_client"])
         self.assertEqual(application["redirect_uris"], ["https://ci.lab.test:8443/authorize"])
         self.assertIn(f"key {lab.CI_NAME}\ncertificate {lab.CI_NAME}\n", self.inputs)
@@ -272,22 +288,31 @@ class DeploymentTests(unittest.TestCase):
         self.assertLess(urls.index(activate), urls.index(secret))
         self.assertLess(urls.index(secret), urls.index(contents))
         token = f"https://{lab.GIT_NAME}/api/v1/users/lab-admin/tokens"
-        self.assertEqual(self.json_posts[token]["scopes"], ["write:package"])
+        self.assertEqual(self.json_posts[token][0]["scopes"], ["write:package"])
         self.assertEqual(
             self.json_posts[secret],
-            {
-                "name": "forgejo_package_token",
-                "value": self.package_token,
-                "events": ["push"],
-                "images": ["localhost/nginx-publisher:1"],
-            },
+            [
+                {
+                    "name": "forgejo_package_token",
+                    "value": "test-package-token",
+                    "events": ["push"],
+                    "images": ["localhost/nginx-publisher:1"],
+                },
+                {
+                    "name": "gitops_token",
+                    "value": "test-gitops-token",
+                    "events": ["push"],
+                    "images": ["localhost/gitops-updater:1"],
+                },
+            ],
         )
-        self.assertNotIn(self.package_token, str(self.commands))
+        for value in self.tokens.values():
+            self.assertNotIn(value, str(self.commands))
         self.assertIn("X-CSRF-TOKEN: test-csrf\n", self.inputs)
         self.assertNotIn("test-csrf", str(self.commands))
         self.assertNotIn("test-state", str(self.commands))
         self.assertTrue(any(data and "granted=true" in data for data in self.inputs))
-        payload = self.json_posts[contents]
+        [payload] = self.json_posts[contents]
         self.assertEqual(payload["branch"], "master")
         files = {f["path"]: base64.b64decode(f["content"]) for f in payload["files"]}
         self.assertEqual(set(files), {"index.html", "Dockerfile", ".crow.yml"})
@@ -310,11 +335,54 @@ class DeploymentTests(unittest.TestCase):
         self.lab.destroy(yes=True)
         self.assert_persistent_secrets()
 
-    def test_missing_package_token_stops_before_first_push(self):
-        self.package_token = ""
-        with self.assertRaisesRegex(RuntimeError, "package token"):
-            self.lab.deploy(yes=True)
-        self.assertNotIn("nginx-example/contents", str(self.commands))
+    def test_missing_token_stops_before_first_push(self):
+        for user in self.tokens:
+            with self.subTest(user=user), patch.dict(self.tokens, {user: ""}):
+                with self.assertRaisesRegex(RuntimeError, "did not return"):
+                    self.lab.deploy(yes=True)
+                self.assertNotIn("nginx-example/contents", str(self.commands))
+                self.lab.destroy(yes=True)
+
+    def test_gitops_repository_is_independent_and_protected(self):
+        lab = self.lab
+        lab.deploy(yes=True)
+        api = f"https://{lab.GIT_NAME}/api/v1"
+        self.assertEqual(
+            [repo["name"] for repo in self.json_posts[f"{api}/user/repos"]],
+            ["gitops", "nginx-example"],
+        )
+        self.assertFalse(any(cmd[0] == "git" for cmd in self.commands))
+        [commit] = self.json_posts[f"{api}/repos/lab-admin/gitops/contents"]
+        self.assertEqual([f["path"] for f in commit["files"]], ["apps/nginx/nginx.yaml"])
+        [rule] = self.json_posts[f"{api}/repos/lab-admin/gitops/branch_protections"]
+        self.assertEqual(rule["rule_name"], "master")
+        for action in ("push", "merge"):
+            self.assertTrue(rule[f"enable_{action}_whitelist"])
+            self.assertEqual(rule[f"{action}_whitelist_usernames"], ["lab-admin"])
+
+    def test_gitops_bot_reaches_only_the_gitops_repository(self):
+        lab = self.lab
+        lab.deploy(yes=True)
+        api = f"https://{lab.GIT_NAME}/api/v1"
+        [bot] = self.json_posts[f"{api}/admin/users"]
+        self.assertNotIn(bot["password"], str(self.commands))
+        access = f"{api}/repos/lab-admin/gitops/collaborators/gitops-bot"
+        self.assertEqual(self.json_posts[access], [{"permission": "write"}])
+        request = next(cmd for cmd in self.commands if cmd[-1] == access)
+        self.assertEqual(request[request.index("--request") + 1], "PUT")
+        [token] = self.json_posts[f"{api}/users/gitops-bot/tokens"]
+        self.assertEqual(token["scopes"], ["write:repository"])
+        self.assertEqual(token["repositories"], [{"owner": "lab-admin", "name": "gitops"}])
+
+    def test_deployment_pull_request_is_verified(self):
+        verify = self.lab.verify_deployment_pr
+        self.assertEqual(verify("abc123", self.image_ref), self.pull_request["html_url"])
+        self.proposed_image = "docker.io/library/nginx:1.29-alpine"
+        with self.assertRaisesRegex(RuntimeError, "does not use"):
+            verify("abc123", self.image_ref)
+        self.pull_request["state"] = "closed"
+        with self.assertRaisesRegex(RuntimeError, "open pull request"):
+            verify("abc123", self.image_ref)
 
     def test_wrong_image_revision_stops_before_running_it(self):
         self.image_revision = "other"

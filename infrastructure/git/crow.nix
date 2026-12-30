@@ -34,6 +34,67 @@ let
     config.Entrypoint = [ "${publish}" ];
   };
 
+  proposeDeployment = pkgs.writeShellApplication {
+    name = "propose-deployment";
+    runtimeInputs = with pkgs; [
+      curl
+      gitMinimal
+      go-containerregistry.crane
+      yq-go
+    ];
+    text = ''
+      [[ "$CI_PIPELINE_EVENT" == push && "$CI_COMMIT_REF" == refs/heads/master ]] || exit 1
+      [[ "$CI_COMMIT_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
+
+      image=git.lab.test/lab-admin/nginx-example
+      digest=$(crane digest "$image:$CI_COMMIT_SHA")
+      export image="$image@$digest"
+      branch="nginx-example-$CI_COMMIT_SHA"
+      title="Deploy nginx-example ''${CI_COMMIT_SHA:0:12}"
+
+      export GIT_CONFIG_COUNT=1
+      export GIT_CONFIG_KEY_0=http.https://git.lab.test/.extraHeader
+      export GIT_CONFIG_VALUE_0="Authorization: token $PLUGIN_TOKEN"
+      git clone --branch master https://git.lab.test/lab-admin/gitops.git gitops
+      cd gitops
+      git switch --create "$branch"
+      yq --inplace '(select(.kind == "Deployment").spec.template.spec.containers[]
+        | select(.name == "nginx").image) = strenv(image)' apps/nginx/nginx.yaml
+      if git diff --quiet; then
+        echo "$image is already deployed"
+        exit
+      fi
+      git commit --all --message "$title"
+      git push --force origin "$branch"
+
+      # Forgejo answers 409 when a retry finds its pull request still open.
+      status=$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
+        --header @- --json "{\"base\": \"master\", \"head\": \"$branch\", \"title\": \"$title\"}" \
+        https://git.lab.test/api/v1/repos/lab-admin/gitops/pulls \
+        <<< "$GIT_CONFIG_VALUE_0")
+      [[ "$status" == 201 || "$status" == 409 ]] || {
+        echo "Forgejo answered $status to the pull request"
+        exit 1
+      }
+    '';
+  };
+
+  gitopsUpdater = pkgs.dockerTools.buildLayeredImage {
+    name = "localhost/gitops-updater";
+    tag = "1";
+    config = {
+      Entrypoint = [ (pkgs.lib.getExe proposeDeployment) ];
+      Env = [
+        "GIT_AUTHOR_NAME=gitops-bot"
+        "GIT_AUTHOR_EMAIL=gitops-bot@lab.test"
+        "GIT_COMMITTER_NAME=gitops-bot"
+        "GIT_COMMITTER_EMAIL=gitops-bot@lab.test"
+        "GIT_SSL_CAINFO=${caBundle}"
+        "CURL_CA_BUNDLE=${caBundle}"
+      ];
+    };
+  };
+
   crowImage = component: imageDigest: hash:
     pkgs.dockerTools.pullImage {
       imageName = "codefloe.com/crowci/crow-${component}";
@@ -129,5 +190,6 @@ in
   systemd.services.docker-crow-agent.serviceConfig.ExecStartPre = [
     "${pkgs.docker}/bin/docker load -i ${kaniko}"
     "${pkgs.docker}/bin/docker load -i ${publisher}"
+    "${pkgs.docker}/bin/docker load -i ${gitopsUpdater}"
   ];
 }

@@ -201,7 +201,7 @@
       node('crow', 46, 90, 'mint', 'crow', 'Crow CI', 'CI server',
         'Schedules workflows for enabled Forgejo repositories. Sign in through Forgejo at ci.lab.test:8443. Crow stores its own state in SQLite.');
       node('git', 352, 90, 'mint', 'git', 'Forgejo', 'Git hosting',
-        'Hosts source code and the k8s-lab GitOps repository at git.lab.test. The web interface and Git over HTTPS use the lab certificate.');
+        'Hosts the nginx-example source and the gitops repository at git.lab.test. The web interface and Git over HTTPS use the lab certificate.');
       node('agent', 46, 257, 'mint', 'agent', 'Crow agent', '1 workflow',
         'Executes one workflow at a time on the same VM as Forgejo. Only trusted repositories should run jobs here.');
       node('registry', 352, 257, 'mint', 'box', 'Registry', 'Forgejo Packages',
@@ -215,7 +215,7 @@
       const right = small ? 46 : 1026;
       const offset = small ? 546 : 0;
       node('argo', left, 90 + offset, 'blue', 'sync', 'Argo CD', 'GitOps controller',
-        'Watches apps/nginx on the master branch in Forgejo. It continuously reconciles the Nginx application with Git.');
+        'Watches apps/nginx on the master branch of the gitops repository. It continuously reconciles the Nginx application with Git.');
       node('nginx', right, 90 + offset, 'blue', 'nginx', 'Nginx', 'Web service',
         'One Nginx replica serves HTTP on port 80 behind a ClusterIP Service. It is reachable inside the cluster and has no public ingress.');
       node('talos', left, 257 + offset, 'blue', 'server', 'Talos nodes', '9 machines',
@@ -235,6 +235,8 @@
         'The agent requests containers through the VM’s Docker socket. Pipeline steps receive the public CA bundle.', 'Run', 181, 383);
       edge('agent', 'registry', 'mint', 'M254 297H349',
         'Crow builds nginx-example with Kaniko and scans the image with Trivy. On pushes to master, the publisher uploads that same image tagged with the full commit SHA.', 'Publish', 303, 285);
+      edge('agent', 'git', 'mint', 'M254 267H275Q287 267 287 255V162Q287 150 299 150H349',
+        'After publishing from master, Crow opens a pull request in gitops with the new image digest. The bot account cannot push to master or merge.', 'Open PR', 332, 216);
       edge('git', 'registry', 'mint', 'M456 170V254',
         'Forgejo provides the registry under the same hostname and account permissions as its Git service.', 'Hosts', 493, 216);
       edge('docker', 'zot', 'mint', 'M254 464H349',
@@ -242,9 +244,9 @@
 
       // On narrow screens route inter-network connections around the stacked panels.
       edge('argo', 'git', 'gold', small ? 'M560 676H642Q658 676 658 660V146Q658 130 642 130H563' : 'M720 130H563',
-        'Argo CD fetches the desired manifests from lab-admin/k8s-lab over HTTPS on port 443. It reads Git independently of Crow.', small ? '' : 'Read Git', 640, 118);
+        'Argo CD fetches the desired manifests from lab-admin/gitops over HTTPS on port 443. It reads Git independently of Crow.', small ? '' : 'Read Git', 640, 118);
       edge('talos', 'registry', 'gold', small ? 'M560 825H620Q636 825 636 809V313Q636 297 620 297H563' : 'M720 297H563',
-        'Nodes can pull images addressed to git.lab.test over TCP 443. The current Nginx manifest still uses the public Docker Hub image.', small ? '' : 'Image pull', 640, 285);
+        'Nodes pull the nginx-example image by digest from git.lab.test over TCP 443. Merging a pull request in gitops selects the digest.', small ? '' : 'Image pull', 640, 285);
       edge('talos', 'zot', 'gold', small ? 'M560 863H598Q614 863 614 847V480Q614 464 598 464H563' : 'M768 337V369Q768 385 752 385H656Q640 385 640 401V448Q640 464 624 464H563',
         'Talos tries the Zot mirror at git.lab.test:5000 for supported public registries. It can fall back to upstream registries.', small ? '' : 'Cache lookup', 696, 372);
 

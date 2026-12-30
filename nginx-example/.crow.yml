@@ -41,3 +41,12 @@ steps:
     settings:
       token:
         from_secret: forgejo_package_token
+
+  - name: propose-deployment
+    image: localhost/gitops-updater:1
+    when:
+      - event: push
+        branch: master
+    settings:
+      token:
+        from_secret: gitops_token

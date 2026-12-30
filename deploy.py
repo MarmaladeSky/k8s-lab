@@ -44,6 +44,10 @@ GIT_NAME = "git.lab.test"
 CI_NAME = "ci.lab.test"
 CI_URL = f"https://{CI_NAME}:8443"
 FORGEJO_ADMIN = "lab-admin"
+GITOPS_BOT = "gitops-bot"
+GITOPS = ROOT / "gitops"
+GITOPS_API = f"/api/v1/repos/{FORGEJO_ADMIN}/gitops"
+NGINX_MANIFEST = "apps/nginx/nginx.yaml"
 EXAMPLE = ROOT / "nginx-example"
 EXAMPLE_API = f"/api/v1/repos/{FORGEJO_ADMIN}/nginx-example"
 MANAGEMENT_DNS = "192.168.100.1"
@@ -101,10 +105,13 @@ def deploy(yes):
     install_cloudnative_pg()
     deploy_postgres()
     install_argocd()
-    push_repository()
+    setup_gitops_repository()
     deploy_nginx()
-    setup_nginx_example()
+    gitops_token = setup_gitops_bot()
+    commit, image = setup_nginx_example(gitops_token)
+    pull_request = verify_deployment_pr(commit, image)
     print(f"Lab ready. Connect with kubectl --kubeconfig {KUBECONFIG} get nodes")
+    print(f"Merge to deploy nginx-example: {pull_request}")
 
 
 def destroy(yes):
@@ -181,7 +188,6 @@ def check_prerequisites():
         "ip",
         "dig",
         "nix",
-        "git",
         "ssh",
         "ssh-keygen",
         "step",
@@ -426,29 +432,105 @@ def create_forgejo_admin(host):
         input=password + "\n",
     )
     key = {"title": "k8s-lab", "key": PUBLIC_KEY.read_text().strip()}
-    forgejo_post("/api/v1/user/keys", key)
+    forgejo_write("/api/v1/user/keys", key)
 
 
-def forgejo_post(path, body):
+def forgejo_write(path, body, method="POST"):
     password = forgejo_password().replace("\\", "\\\\").replace('"', '\\"')
     # Keep the request body out of process arguments and command failure logs.
     payload = json.dumps(body)
     return output(
-        *forgejo_request(path, "--config", "-"),
+        *forgejo_request(path, "--request", method, "--config", "-"),
         input=f'user = "{FORGEJO_ADMIN}:{password}"\njson = {json.dumps(payload)}\n',
     )
 
 
-def push_repository():
-    print("Pushing the current commit to Forgejo")
-    forgejo_post("/api/v1/user/repos", {"name": "k8s-lab", "default_branch": "master"})
-    run(
-        "git",
-        "push",
-        f"forgejo@{GIT_IP}:{FORGEJO_ADMIN}/k8s-lab.git",
-        "HEAD:refs/heads/master",
-        env=os.environ | {"GIT_SSH_COMMAND": shlex.join(map(str, SSH))},
+def create_forgejo_token(user, name, scopes, **options):
+    result = forgejo_write(
+        f"/api/v1/users/{user}/tokens", {"name": name, "scopes": scopes, **options}
     )
+    token = json.loads(result).get("sha1")
+    if not token:
+        raise RuntimeError(f"Forgejo did not return the {name} token")
+    return token
+
+
+def create_repository(name):
+    print(f"Creating the {name} repository in Forgejo")
+    repo = forgejo_write(
+        "/api/v1/user/repos", {"name": name, "default_branch": "master"}
+    )
+    return json.loads(repo)["id"]
+
+
+def commit_files(api, source, names, message):
+    """Submit all files in one push and return the commit ID."""
+    files = [
+        {
+            "operation": "create",
+            "path": name,
+            "content": base64.b64encode((source / name).read_bytes()).decode(),
+        }
+        for name in names
+    ]
+    result = forgejo_write(
+        f"{api}/contents", {"branch": "master", "message": message, "files": files}
+    )
+    return json.loads(result)["commit"]["sha"]
+
+
+# GitOps
+
+
+def setup_gitops_repository():
+    create_repository("gitops")
+    commit_files(GITOPS_API, GITOPS, (NGINX_MANIFEST,), "Deploy the public Nginx image")
+    protection = {
+        "rule_name": "master",
+        "enable_push": True,
+        "enable_push_whitelist": True,
+        "push_whitelist_usernames": [FORGEJO_ADMIN],
+        "enable_merge_whitelist": True,
+        "merge_whitelist_usernames": [FORGEJO_ADMIN],
+    }
+    forgejo_write(f"{GITOPS_API}/branch_protections", protection)
+
+
+def setup_gitops_bot():
+    """Return a token that can only propose changes to the gitops repository."""
+    print(f"Creating Forgejo account {GITOPS_BOT}")
+    account = {
+        "username": GITOPS_BOT,
+        "email": f"{GITOPS_BOT}@lab.test",
+        "password": secrets.token_urlsafe(24),
+        "must_change_password": False,
+    }
+    forgejo_write("/api/v1/admin/users", account)
+    forgejo_write(
+        f"{GITOPS_API}/collaborators/{GITOPS_BOT}", {"permission": "write"}, "PUT"
+    )
+    return create_forgejo_token(
+        GITOPS_BOT,
+        "crow-nginx-example",
+        ["write:repository"],
+        repositories=[{"owner": FORGEJO_ADMIN, "name": "gitops"}],
+    )
+
+
+def verify_deployment_pr(commit, image):
+    """Return the URL of the pull request that deploys the image."""
+    print("Checking the deployment pull request")
+    branch = f"nginx-example-{commit}"
+    result = output(*forgejo_request(f"{GITOPS_API}/pulls/master/{branch}"))
+    pull_request = json.loads(result)
+    if pull_request["state"] != "open" or pull_request["user"]["login"] != GITOPS_BOT:
+        raise RuntimeError(f"Expected an open pull request from {GITOPS_BOT}")
+    manifest = output(
+        *forgejo_request(f"{GITOPS_API}/raw/{NGINX_MANIFEST}?ref={branch}")
+    )
+    if f"image: {image}" not in manifest:
+        raise RuntimeError(f"The deployment pull request does not use {image}")
+    return pull_request["html_url"]
 
 
 # Crow CI
@@ -461,7 +543,7 @@ def start_crow_server():
         "confidential_client": True,
         "redirect_uris": [f"{CI_URL}/authorize"],
     }
-    oauth = json.loads(forgejo_post("/api/v1/user/applications/oauth2", application))
+    oauth = json.loads(forgejo_write("/api/v1/user/applications/oauth2", application))
     if not oauth.get("client_id") or not oauth.get("client_secret"):
         raise RuntimeError("Forgejo did not return Crow OAuth credentials")
 
@@ -510,7 +592,7 @@ def start_crow_agent():
     wait_for("Crow CI agent", *SSH, host, "curl -fsS http://127.0.0.1:3000/healthz")
 
 
-def enable_crow_repository(repo_id):
+def enable_crow_repository(repo_id, crow_secrets):
     """Crow registers the webhook with the repository owner's Forgejo OAuth session."""
     print("Enabling nginx-example in Crow CI")
     git_url = f"https://{GIT_NAME}"
@@ -584,25 +666,12 @@ def enable_crow_repository(repo_id):
         repo = json.loads(result)
         if not repo.get("active"):
             raise RuntimeError("Crow did not enable nginx-example")
-        configure_example_publisher(session, csrf.group(1), repo["id"])
+        for secret in crow_secrets:
+            add_crow_secret(session, csrf.group(1), repo["id"], secret)
 
 
-def configure_example_publisher(session, csrf, repo_id):
-    print("Granting the nginx-example publisher access to Forgejo Packages")
-    result = forgejo_post(
-        f"/api/v1/users/{FORGEJO_ADMIN}/tokens",
-        {"name": "crow-nginx-example", "scopes": ["write:package"]},
-    )
-    token = json.loads(result).get("sha1")
-    if not token:
-        raise RuntimeError("Forgejo did not return a package token")
-
-    secret = {
-        "name": "forgejo_package_token",
-        "value": token,
-        "events": ["push"],
-        "images": ["localhost/nginx-publisher:1"],
-    }
+def add_crow_secret(session, csrf, repo_id, secret):
+    print(f"Adding {secret['name']} to Crow CI")
     output(
         *session,
         "--config",
@@ -615,29 +684,33 @@ def configure_example_publisher(session, csrf, repo_id):
     )
 
 
-def setup_nginx_example():
-    print("Creating the nginx-example repository in Forgejo")
-    files = [
-        {
-            "operation": "create",
-            "path": name,
-            "content": base64.b64encode((EXAMPLE / name).read_bytes()).decode(),
-        }
-        for name in ("index.html", "Dockerfile", ".crow.yml")
-    ]
-    repo = forgejo_post(
-        "/api/v1/user/repos", {"name": "nginx-example", "default_branch": "master"}
-    )
-    enable_crow_repository(json.loads(repo)["id"])
+def crow_secret(name, value, image):
+    return {"name": name, "value": value, "events": ["push"], "images": [image]}
 
-    # Submit the whole template in one push after the webhook is registered.
-    result = forgejo_post(
-        f"{EXAMPLE_API}/contents",
-        {"branch": "master", "message": "Serve the lab map with Nginx", "files": files},
+
+def setup_nginx_example(gitops_token):
+    """Return the first commit and the image that Crow published for it."""
+    repo_id = create_repository("nginx-example")
+    package_token = create_forgejo_token(
+        FORGEJO_ADMIN, "crow-nginx-example", ["write:package"]
     )
-    commit = json.loads(result)["commit"]["sha"]
+    crow_secrets = (
+        crow_secret(
+            "forgejo_package_token", package_token, "localhost/nginx-publisher:1"
+        ),
+        crow_secret("gitops_token", gitops_token, "localhost/gitops-updater:1"),
+    )
+    enable_crow_repository(repo_id, crow_secrets)
+
+    # The webhook has to exist before the first push.
+    commit = commit_files(
+        EXAMPLE_API,
+        EXAMPLE,
+        ("index.html", "Dockerfile", ".crow.yml"),
+        "Serve the lab map with Nginx",
+    )
     wait_for_example_ci(commit)
-    verify_example_image(commit)
+    return commit, verify_example_image(commit)
 
 
 def wait_for_example_ci(commit):
@@ -679,12 +752,13 @@ def verify_example_image(commit):
         *SSH,
         host,
         f"docker run --rm --network none --entrypoint sh {ref}"
-        " -ec 'nginx -t && nginx && curl -fsS --retry 5 --retry-connrefused http://127.0.0.1/'",
+        " -ec 'nginx -t && nginx >/dev/null && curl -fsS --retry 5 --retry-connrefused http://127.0.0.1/'",
         stdout=subprocess.PIPE,
     )
     if response.stdout != (EXAMPLE / "index.html").read_text():
         raise RuntimeError("Published nginx-example image served an unexpected page")
     print(f"Verified {ref}")
+    return ref
 
 
 # Talos and Kubernetes

@@ -76,18 +76,26 @@ Nginx response, builds the image with Kaniko and scans it with Trivy. Findings
 are informational. Scan errors fail the workflow.
 
 Only pushes to `master` publish the scanned image to
-`git.lab.test/lab-admin/nginx-example:<full-commit-sha>`. Crow logs the digest.
-During setup, the deployer pulls the first image on `lab-git` and checks that
-it serves `index.html`. Kubernetes still uses the public Nginx image.
+`git.lab.test/lab-admin/nginx-example:<full-commit-sha>` and open a pull request
+in `lab-admin/gitops` with its digest. During setup, the deployer pulls the first
+image on `lab-git` and checks that it serves `index.html`.
 
 ## Argo CD
 
-Deployment pushes the current commit to `lab-admin/k8s-lab` in Forgejo. Argo CD watches
-`apps/nginx` there and applies changes automatically. Push with the `GIT_SSH_COMMAND`
-above.
+Deployment creates `lab-admin/gitops` from [gitops/](gitops/). Argo CD watches
+`apps/nginx` there and applies changes automatically. A fresh lab runs the public
+Nginx image and has one open pull request, which deploys the lab map.
+
+- **Deploy.** Push to `master` in `nginx-example`, then review and merge the pull
+  request in `gitops`. Crow uses the `gitops-bot` account, which can't push to
+  `master` or merge.
+- **Roll back.** Clone `gitops` with the `GIT_SSH_COMMAND` above and revert the
+  deployment commit.
 
 ```bash
-git push forgejo@192.168.100.10:lab-admin/k8s-lab.git master
+git clone forgejo@192.168.100.10:lab-admin/gitops.git ../gitops
+git -C ../gitops revert --no-edit HEAD
+git -C ../gitops push
 ```
 
 Open the web UI at `http://localhost:8080` and sign in as `admin`. The second command
@@ -138,7 +146,8 @@ The script checks tools, routes and libvirt before creating anything. It
 refuses to overwrite an existing lab. It builds the router and Forgejo images,
 provisions the VMs with Terraform, checks management DNS from the host and starts
 Forgejo and Crow CI before installing Talos, Cilium, OpenEBS, CloudNativePG and Argo CD.
-Deployment finishes when all nine nodes and three `pg-blue` instances are ready.
+Deployment finishes when all nine nodes and three `pg-blue` instances are ready and
+prints the URL of the first deployment pull request.
 
 The script reuses `.secrets/k8s-lab` or generates a passphrase-free SSH key.
 It trusts the router's first SSH host key and records it in `.secrets/known_hosts`.
@@ -263,7 +272,6 @@ read -rsp 'Forgejo password: ' password
 (umask 077 && printf '%s\n' "$password" > .secrets/forgejo-admin-password)
 unset password
 python3 -c 'import deploy; deploy.start_crow_server(); deploy.start_crow_agent()'
-python3 -c 'import deploy; deploy.setup_nginx_example()'
 ```
 
 ### 5. Reach the Talos nodes
@@ -389,15 +397,17 @@ kubectl --kubeconfig .secrets/kubeconfig -n postgres port-forward \
 
 ### 10. Deploy the Nginx example with Argo CD
 
-Create a `k8s-lab` repository in Forgejo and push to it as described in
-[Argo CD](#argo-cd). Then install Argo CD and the example.
+Create the `gitops` repository, install Argo CD and deploy the public image. The last
+command creates the bot and `nginx-example`, then prints the pull request URL.
 
 ```bash
+python3 -c 'import deploy; deploy.setup_gitops_repository()'
 helm upgrade --install argocd argo-cd --repo https://argoproj.github.io/argo-helm \
   --version 10.20.15 --kubeconfig .secrets/kubeconfig -n argocd --create-namespace \
   -f platform/argocd/values.yaml \
   --set-file 'configs.tls.certificates.git\.lab\.test=.secrets/root-ca.crt' --wait
 kubectl --kubeconfig .secrets/kubeconfig apply -f platform/argocd/nginx.yaml
+python3 -c 'import deploy; print(deploy.verify_deployment_pr(*deploy.setup_nginx_example(deploy.setup_gitops_bot())))'
 ```
 
 ## Updating the router

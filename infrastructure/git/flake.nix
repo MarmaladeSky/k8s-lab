@@ -99,6 +99,7 @@
                 CERT_FILE = tls;
                 KEY_FILE = tls;
               };
+              "repository.pull-request".DEFAULT_MERGE_STYLE = "squash";
               service.DISABLE_REGISTRATION = true;
               session.COOKIE_SECURE = true;
               webhook.ALLOWED_HOST_LIST = "ci.lab.test";

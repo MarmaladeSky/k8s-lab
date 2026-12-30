@@ -6,7 +6,7 @@ metadata:
 spec:
   project: default
   source:
-    repoURL: https://git.lab.test/lab-admin/k8s-lab.git
+    repoURL: https://git.lab.test/lab-admin/gitops.git
     targetRevision: master
     path: apps/nginx
   destination:
