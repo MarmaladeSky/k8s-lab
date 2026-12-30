@@ -1,8 +1,10 @@
 /.secrets/
+/.storage/
 __pycache__/
 
 /infrastructure/terraform/.terraform/
 /infrastructure/terraform/*.tfstate*
+/infrastructure/terraform/local.auto.tfvars
 /infrastructure/terraform/images/
 
 /infrastructure/router/result

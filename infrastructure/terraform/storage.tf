@@ -3,7 +3,7 @@ resource "libvirt_pool" "lab" {
   type = "dir"
 
   target = {
-    path = "/var/lib/libvirt/k8s-lab"
+    path = abspath(var.storage_pool_path)
   }
 }
 

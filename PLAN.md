@@ -63,8 +63,8 @@ in case single sign-on is unavailable.
 Each phase has a check that can be performed entirely inside the lab. The
 [technology catalog](#technology-catalog) lists options for later experiments.
 
-- [ ] **1. Foundation.** Make the [lab storage pool](#lab-storage-pool) location
-  configurable, verify time synchronization on the nodes and set up the internal
+- [ ] **1. Foundation.** Verify the [lab storage pool](#lab-storage-pool)
+  location, check time synchronization on the nodes and set up the internal
   CA. Check host and node access to management services and preserve SSH and
   Kubernetes API access.
 - [ ] **2. Development platform.** Bootstrap Forgejo, Harbor and package mirrors
@@ -101,26 +101,9 @@ restores. Keep backups on a different physical disk from the primary data.
 
 ### Lab storage pool
 
-Use one libvirt directory pool, `k8s-lab`, for the router, Talos nodes and
-future management VMs. Keep the existing Terraform resource `libvirt_pool.lab`
-and all volume references. The pool location determines which filesystem
-provides capacity. Plan Kubernetes rebuilds separately so management VMs and
-their disks survive. A full lab destroy still removes all managed disks.
-
-1. Define `storage_pool_path` in `infrastructure/terraform/variables.tf`. Require
-   an absolute path and default to the current `/var/lib/libvirt/k8s-lab`.
-2. Set the pool's target path in `storage.tf` from that variable. Keep the
-   existing `deploy.py` commands and pool checks.
-3. Ignore `infrastructure/terraform/local.auto.tfvars` in Git. Document how to
-   override `storage_pool_path` in the README. Use a dedicated directory on
-   an already mounted filesystem.
-4. With the default path, verify that `terraform plan` proposes no storage
-   changes. On a fresh deployment with an override, verify that
-   `virsh -c qemu:///system pool-dumpxml k8s-lab` shows the chosen path.
-
-Choose the location before deploying. Changing the variable does not move
-existing disks. To relocate a disposable lab, destroy it with the original
-settings, change the path and redeploy.
+The router, Talos nodes and management VMs share one libvirt storage pool,
+`k8s-lab`. Kubernetes rebuilds must preserve management VMs and their disks.
+A full lab destroy removes all managed disks.
 
 ### Proposed VM budget
 

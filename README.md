@@ -53,6 +53,12 @@ ip route
 Check for overlapping subnets before deployment. Keep Terraform state, generated
 images, inventory JSON and SSH keys out of Git.
 
+### Storage location
+
+VM disks default to `.storage/` at the repository root. To use another directory,
+set `storage_pool_path` to its absolute path in
+`infrastructure/terraform/local.auto.tfvars` before deployment.
+
 ## Deploy with Python
 
 For a fresh lab, run the following and review Terraform's plan when prompted.
