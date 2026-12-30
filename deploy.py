@@ -6,6 +6,7 @@ import fcntl
 import json
 import os
 import secrets
+import shlex
 import shutil
 import subprocess
 import sys
@@ -90,6 +91,9 @@ def deploy(yes):
     install_openebs()
     install_cloudnative_pg()
     deploy_postgres()
+    install_argocd()
+    push_repository()
+    deploy_nginx()
     print(f"Lab ready. Connect with kubectl --kubeconfig {KUBECONFIG} get nodes")
 
 
@@ -166,6 +170,7 @@ def check_prerequisites():
         "ip",
         "dig",
         "nix",
+        "git",
         "ssh",
         "ssh-keygen",
         "step",
@@ -401,11 +406,26 @@ def create_forgejo_admin(host):
         input=password + "\n",
     )
     key = {"title": "k8s-lab", "key": PUBLIC_KEY.read_text().strip()}
+    forgejo_post("/api/v1/user/keys", key)
+
+
+def forgejo_post(path, body):
+    password = FORGEJO_PASSWORD.read_text().strip()
     output(
-        *forgejo_request(
-            "/api/v1/user/keys", "--config", "-", "--json", json.dumps(key)
-        ),
+        *forgejo_request(path, "--config", "-", "--json", json.dumps(body)),
         input=f'user = "{FORGEJO_ADMIN}:{password}"\n',
+    )
+
+
+def push_repository():
+    print("Pushing the current commit to Forgejo")
+    forgejo_post("/api/v1/user/repos", {"name": "k8s-lab", "default_branch": "master"})
+    run(
+        "git",
+        "push",
+        f"forgejo@{GIT_IP}:{FORGEJO_ADMIN}/k8s-lab.git",
+        "HEAD:refs/heads/master",
+        env=os.environ | {"GIT_SSH_COMMAND": shlex.join(map(str, SSH))},
     )
 
 
@@ -676,6 +696,36 @@ def deploy_postgres():
         "--timeout=10m",
     )
     run(*KUBECTL, "-n", "postgres", "get", "pods,pvc", "-o", "wide")
+
+
+def install_argocd():
+    helm_install(
+        "argocd",
+        "argo-cd",
+        "https://argoproj.github.io/argo-helm",
+        "argocd",
+        "platform/argocd/values.yaml",
+        "--version",
+        "10.20.15",
+        "--create-namespace",
+        "--set-file",
+        rf"configs.tls.certificates.git\.lab\.test={ROOT_CA}",
+    )
+
+
+def deploy_nginx():
+    print("Deploying the Nginx example through Argo CD")
+    run(*KUBECTL, "apply", "-f", "platform/argocd/nginx.yaml")
+    run(
+        *KUBECTL,
+        "-n",
+        "argocd",
+        "wait",
+        "application.argoproj.io/nginx",
+        "--for=jsonpath={.status.sync.status}=Synced",
+        "--for=jsonpath={.status.health.status}=Healthy",
+        "--timeout=5m",
+    )
 
 
 # Teardown

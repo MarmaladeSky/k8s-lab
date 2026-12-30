@@ -20,6 +20,7 @@
           libvirt
           iproute2
           dig
+          git
           openssh
           openssl
           curl

@@ -4,7 +4,7 @@ resource "libvirt_domain" "node" {
   name        = each.key
   type        = "kvm"
   vcpu        = 2
-  memory      = 2048
+  memory      = each.value.role == "controlplane" ? 3072 : 2048
   memory_unit = "MiB"
   running     = true
 

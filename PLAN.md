@@ -104,7 +104,7 @@ The router, Talos nodes and management VMs share one libvirt storage pool,
 
 ### Proposed VM budget
 
-These are target totals, including the existing VMs. The current Talos VMs each
+These are target totals, including the existing VMs. The current workers each
 have 2 vCPUs and 2 GiB of RAM. Expand workers incrementally and measure the
 effects of concurrent builds, indexing and backups.
 
@@ -116,9 +116,9 @@ effects of concurrent builds, indexing and backups.
 | Identity and secrets  |      1 |            2 |      4 GiB |           2 |      4 GiB |
 | Object storage        |      1 |            4 |      8 GiB |           4 |      8 GiB |
 | Monitoring            |      1 |            4 |      8 GiB |           4 |      8 GiB |
-| Control planes        |      3 |            2 |      2 GiB |           6 |      6 GiB |
+| Control planes        |      3 |            2 |      3 GiB |           6 |      9 GiB |
 | Workers               |      6 |            4 |      8 GiB |          24 |     48 GiB |
-| **Total**             | **15** |              |            |      **47** | **87 GiB** |
+| **Total**             | **15** |              |            |      **47** | **90 GiB** |
 
 ## Networking and names
 

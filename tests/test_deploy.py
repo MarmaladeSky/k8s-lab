@@ -115,7 +115,7 @@ class DeploymentTests(unittest.TestCase):
         lab = self.lab
         lab.deploy(yes=True)
         self.assertEqual(
-            [cmd[3] for cmd in self.commands if cmd[0] == "helm"], ["cilium", "lvm-localpv", "cnpg"]
+            [cmd[3] for cmd in self.commands if cmd[0] == "helm"], ["cilium", "lvm-localpv", "cnpg", "argocd"]
         )
         self.assertEqual(sum("apply-config" in cmd for cmd in self.commands), 9)
         self.assertEqual(
@@ -157,6 +157,9 @@ class DeploymentTests(unittest.TestCase):
             "install_openebs",
             "install_cloudnative_pg",
             "deploy_postgres",
+            "install_argocd",
+            "push_repository",
+            "deploy_nginx",
         ):
             with self.subTest(step=step):
                 original = getattr(lab, step)

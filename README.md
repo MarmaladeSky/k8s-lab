@@ -62,6 +62,25 @@ Zot runs on the same VM and caches images from `docker.io`, `ghcr.io`, `quay.io`
 internet. The cache lives in `.cache/images.img` and survives `destroy`. To clear it,
 delete the file after `destroy`.
 
+## Argo CD
+
+Deployment pushes the current commit to `lab-admin/k8s-lab` in Forgejo. Argo CD watches
+`apps/nginx` there and applies changes automatically. Push with the `GIT_SSH_COMMAND`
+above.
+
+```bash
+git push forgejo@192.168.100.10:lab-admin/k8s-lab.git master
+```
+
+Open the web UI at `http://localhost:8080` and sign in as `admin`. The second command
+prints the password.
+
+```bash
+kubectl --kubeconfig .secrets/kubeconfig -n argocd port-forward svc/argocd-server 8080:80
+kubectl --kubeconfig .secrets/kubeconfig -n argocd get secret argocd-initial-admin-secret \
+  -o jsonpath='{.data.password}' | base64 -d
+```
+
 ## Prerequisites
 
 Use an x86-64 Linux host with KVM, system libvirt and Nix with flakes enabled.
@@ -69,7 +88,7 @@ On NixOS, enable `virtualisation.libvirtd.enable` and add your account to the
 `libvirtd` group.
 
 From the repository root, enter the development shell as your regular user.
-It provides Python, Terraform, `virsh`, `ip`, `dig`, OpenSSH, OpenSSL, curl,
+It provides Python, Terraform, `virsh`, `ip`, `dig`, Git, OpenSSH, OpenSSL, curl,
 `step`, jq, `talosctl`, `kubectl`, Helm and K9s. Run the remaining commands inside
 the shell.
 
@@ -100,7 +119,7 @@ kubectl --kubeconfig .secrets/kubeconfig get nodes
 The script checks tools, routes and libvirt before creating anything. It
 refuses to overwrite an existing lab. It builds the router and Forgejo images,
 provisions the VMs with Terraform, checks management DNS from the host and starts
-Forgejo before installing Talos, Cilium, OpenEBS and CloudNativePG.
+Forgejo before installing Talos, Cilium, OpenEBS, CloudNativePG and Argo CD.
 Deployment finishes when all nine nodes and three `pg-blue` instances are ready.
 
 The script reuses `.secrets/k8s-lab` or generates a passphrase-free SSH key.
@@ -338,6 +357,19 @@ the host at `127.0.0.1:15432`, run this command.
 ```bash
 kubectl --kubeconfig .secrets/kubeconfig -n postgres port-forward \
   --address 127.0.0.1 svc/pg-blue-rw 15432:5432
+```
+
+### 10. Deploy the Nginx example with Argo CD
+
+Create a `k8s-lab` repository in Forgejo and push to it as described in
+[Argo CD](#argo-cd). Then install Argo CD and the example.
+
+```bash
+helm upgrade --install argocd argo-cd --repo https://argoproj.github.io/argo-helm \
+  --version 10.20.15 --kubeconfig .secrets/kubeconfig -n argocd --create-namespace \
+  -f platform/argocd/values.yaml \
+  --set-file 'configs.tls.certificates.git\.lab\.test=.secrets/root-ca.crt' --wait
+kubectl --kubeconfig .secrets/kubeconfig apply -f platform/argocd/nginx.yaml
 ```
 
 ## Updating the router
