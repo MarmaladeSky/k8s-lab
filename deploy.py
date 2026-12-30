@@ -28,11 +28,14 @@ STATE = TF / "terraform.tfstate"
 BACKUP = TF / "terraform.tfstate.backup"
 
 ROUTER_IP = "192.168.200.2"
+MANAGEMENT_DNS = "192.168.100.1"
+MANAGEMENT_HOST_IP = "192.168.100.2"
 CONTROL_PLANES = ("cp-1", "cp-2", "cp-3")
 WORKERS = ("worker-1", "worker-2", "worker-3", "worker-4", "worker-5", "worker-6")
 NODES = CONTROL_PLANES + WORKERS
 SUBNETS = (
     "192.168.200.0/24",
+    "192.168.100.0/24",
     "192.168.101.0/24",
     "192.168.102.0/24",
     "192.168.103.0/24",
@@ -64,6 +67,7 @@ def deploy(yes):
     provision_vms(yes)
     topology = export_topology()
     wait_for_router()
+    wait_for_management_network()
     generate_talos_config(topology)
     with ssh_tunnel(topology):
         install_talos(topology)
@@ -127,7 +131,7 @@ def check_no_libvirt_resources():
     require_tools("virsh")
     expected = {
         "list": {"lab-router", *NODES},
-        "net-list": {"lab-wan", "az-a", "az-b", "az-c"},
+        "net-list": {"lab-wan", "lab-mgmt", "az-a", "az-b", "az-c"},
         "pool-list": {"k8s-lab"},
     }
     for command, names in expected.items():
@@ -146,6 +150,7 @@ def check_prerequisites():
         "terraform",
         "virsh",
         "ip",
+        "dig",
         "nix",
         "ssh",
         "ssh-keygen",
@@ -252,6 +257,26 @@ def wait_for_router():
         f"root@{ROUTER_IP}",
         "systemctl is-active --quiet dnsmasq && systemctl is-active --quiet haproxy",
     )
+
+
+def wait_for_management_network():
+    # Bind to the host's address on br-lab-mgmt.
+    address = wait_for(
+        f"management DNS at {MANAGEMENT_DNS}",
+        "dig",
+        "-r",
+        "-b",
+        MANAGEMENT_HOST_IP,
+        "+short",
+        "+tries=1",
+        f"@{MANAGEMENT_DNS}",
+        "router.lab.test.",
+        "A",
+    )
+    if address != ROUTER_IP:
+        raise RuntimeError(
+            f"Expected router.lab.test to resolve to {ROUTER_IP}, got {address!r}"
+        )
 
 
 # Talos and Kubernetes

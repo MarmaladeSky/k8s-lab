@@ -19,6 +19,7 @@
           terraform
           libvirt
           iproute2
+          dig
           openssh
           jq
           talosctl

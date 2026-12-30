@@ -7,7 +7,25 @@ resource "libvirt_network" "az" {
   bridge = {
     name = each.value.bridge
   }
+}
 
+resource "libvirt_network" "mgmt" {
+  name      = "lab-mgmt"
+  autostart = true
+
+  bridge = {
+    name = local.management.bridge
+  }
+
+  # The host joins the bridge at .2. The router at .1 provides DHCP and DNS.
+  ips = [{
+    address = cidrhost(local.management.cidr, 2)
+    netmask = cidrnetmask(local.management.cidr)
+  }]
+
+  dns = {
+    enable = "no"
+  }
 }
 
 resource "libvirt_network" "wan" {
@@ -39,5 +57,4 @@ resource "libvirt_network" "wan" {
       }]
     }
   }]
-
 }

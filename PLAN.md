@@ -11,7 +11,7 @@ a local copy of the software needed to bootstrap the lab.
 
 ## Starting point
 
-- [Terraform](infrastructure/terraform/) provisions four libvirt networks, a
+- [Terraform](infrastructure/terraform/) provisions five libvirt networks, a
   NixOS router and nine Talos VMs. Each of the three simulated zones has one
   control plane and two workers.
 - The [router](infrastructure/router/flake.nix) provides DHCP, DNS, routing and
@@ -34,9 +34,9 @@ offline, including its monitoring.
 
 ```text
 KVM host
-├── Host access via lab-wan
+├── Router SSH and Kubernetes API via lab-wan
 │   └── NixOS router · HAProxy · dnsmasq · Chrony
-├── Management network
+├── Management network · lab-mgmt
 │   ├── Git and CI       Forgejo · Crow CI server
 │   ├── CI runner        Crow CI agent and isolated builds
 │   ├── Artifacts        Harbor · Nexus
@@ -63,8 +63,8 @@ in case single sign-on is unavailable.
 Each phase has a check that can be performed entirely inside the lab. The
 [technology catalog](#technology-catalog) lists options for later experiments.
 
-- [ ] **1. Foundation.** Allocate storage pools, add the management network,
-  configure private DNS, time and the internal CA. Verify host and node access
+- [ ] **1. Foundation.** Verify the management network, allocate storage pools
+  and configure host DNS, time and the internal CA. Check host and node access
   to management services and preserve SSH and Kubernetes API access.
 - [ ] **2. Development platform.** Bootstrap Forgejo, Harbor and package mirrors
   from local media. Clone a repository, pull a base image and install build
@@ -131,16 +131,15 @@ effects of concurrent builds, indexing and backups.
 
 ## Networking and names
 
-Preserve the existing zone subnets and the host-to-router path on `lab-wan`
-(`192.168.200.0/24`). Add an isolated management network and a router interface
-after checking for subnet overlaps. Permit only the flows needed between the
-host, management VMs, CI runner and workload networks.
+The KVM host connects directly to `lab-mgmt` through `br-lab-mgmt` at
+`192.168.100.2/24`. Use host and guest firewalls to control this traffic.
+The router at `192.168.100.1` blocks forwarding between management and the
+Kubernetes zones. Open specific paths as services need them.
 
-Serve `lab.test` locally. Configure the host to resolve that zone and make the
-resolver reachable from the management network and the Talos nodes. The current
-router listens for DNS on the zone LANs only. Distribute the internal CA
-certificate to the host, VMs, Talos nodes, build tools and workloads that need
-it. Keep the root signing key offline within the lab.
+The router serves `lab.test` locally. Configure the host resolver to forward
+that zone to `192.168.100.1`. Distribute the internal CA certificate to the
+host, VMs, Talos nodes, build tools and workloads that need it. Keep the root
+signing key offline within the lab.
 
 | Proposed name       | Destination                                                     |
 | ------------------- | --------------------------------------------------------------- |

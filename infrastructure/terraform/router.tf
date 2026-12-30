@@ -36,9 +36,13 @@ locals {
         source = { network = { network = libvirt_network.az[az].name } }
         model  = { type = "virtio" }
       }
-    ]
+    ],
+    [{
+      mac    = { address = local.management.router_mac }
+      source = { network = { network = libvirt_network.mgmt.name } }
+      model  = { type = "virtio" }
+    }]
   )
-
 }
 
 resource "terraform_data" "router_image" {

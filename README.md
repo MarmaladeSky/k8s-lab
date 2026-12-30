@@ -1,19 +1,34 @@
 # Local Kubernetes lab
 
-Terraform manages four libvirt networks, a NixOS router and nine Talos VMs on a
+Terraform manages five libvirt networks, a NixOS router and nine Talos VMs on a
 single KVM host. Each zone has one control plane and two workers.
 
-| Network | Subnet           | Router address |
-| ------- | ---------------- | -------------- |
-| lab-wan | 192.168.200.0/24 | 192.168.200.2  |
-| az-a    | 192.168.101.0/24 | 192.168.101.1  |
-| az-b    | 192.168.102.0/24 | 192.168.102.1  |
-| az-c    | 192.168.103.0/24 | 192.168.103.1  |
+| Network  | Bridge      | Subnet           | Host address  | Router interface | Router address |
+| -------- | ----------- | ---------------- | ------------- | ---------------- | -------------- |
+| lab-wan  | br-lab-wan  | 192.168.200.0/24 | 192.168.200.1 | wan              | 192.168.200.2  |
+| lab-mgmt | br-lab-mgmt | 192.168.100.0/24 | 192.168.100.2 | mgmt             | 192.168.100.1  |
+| az-a     | br-az-a     | 192.168.101.0/24 | —             | lan-a            | 192.168.101.1  |
+| az-b     | br-az-b     | 192.168.102.0/24 | —             | lan-b            | 192.168.102.1  |
+| az-c     | br-az-c     | 192.168.103.0/24 | —             | lan-c            | 192.168.103.1  |
 
 The host provides NAT on `lab-wan` through `192.168.200.1`. The router provides
-DHCP, DNS, inter-zone routing and outbound NAT for the three isolated LANs.
+DHCP, DNS and outbound NAT for management and the three Kubernetes zones.
+It routes traffic between zones and blocks forwarding between the zones and
+management in both directions. HAProxy serves the Kubernetes API on port `6443`.
 
-HAProxy forwards Kubernetes API traffic to the control planes on port `6443`.
+## Management network
+
+Libvirt assigns `192.168.100.2/24` to the host bridge `br-lab-mgmt`. The host
+connects directly to management VMs, which see `192.168.100.2` as the client.
+This traffic bypasses the router, so use host and guest firewalls for access
+control.
+
+The NixOS router at `192.168.100.1` provides the default gateway, DHCP and DNS
+for management VMs. Use `.10` through `.99` for static assignments. DHCP leases
+`.100` through `.199`. Libvirt provides no DHCP, DNS or forwarding on `lab-mgmt`.
+
+The deployer leaves the host resolver unchanged. To resolve lab names in host
+applications, forward the `lab.test` zone to `192.168.100.1` in your local resolver.
 
 ## Prerequisites
 
@@ -22,8 +37,8 @@ On NixOS, enable `virtualisation.libvirtd.enable` and add your account to the
 `libvirtd` group.
 
 From the repository root, enter the development shell as your regular user.
-It provides Python, Terraform, `virsh`, `ip`, OpenSSH, jq, `talosctl`, `kubectl`,
-Helm and K9s. Run the remaining commands inside the shell.
+It provides Python, Terraform, `virsh`, `ip`, `dig`, OpenSSH, jq, `talosctl`,
+`kubectl`, Helm and K9s. Run the remaining commands inside the shell.
 
 ```bash
 nix develop
@@ -45,7 +60,8 @@ kubectl --kubeconfig .secrets/kubeconfig get nodes
 
 The script checks tools, routes and libvirt before creating anything. It
 refuses to overwrite an existing lab. It builds the router, provisions the VMs
-with Terraform, boots Talos and installs Cilium, OpenEBS and CloudNativePG.
+with Terraform and checks management DNS from the host before installing Talos,
+Cilium, OpenEBS and CloudNativePG.
 Deployment finishes when all nine nodes and three `pg-blue` instances are ready.
 
 The script reuses `.secrets/k8s-lab` or generates a passphrase-free SSH key.
@@ -110,10 +126,18 @@ Review the plan before approving.
 ```bash
 terraform -chdir=infrastructure/terraform apply
 virsh -c qemu:///system net-dhcp-leases lab-wan
+ip route get 192.168.100.1
+dig -b 192.168.100.2 +short @192.168.100.1 router.lab.test
+```
+
+Expect a direct route on `br-lab-mgmt` with source `192.168.100.2`. Once the
+router is up, DNS returns its WAN address `192.168.200.2`. Connect over SSH.
+
+```bash
 ssh -i .secrets/k8s-lab -o UserKnownHostsFile=.secrets/known_hosts root@192.168.200.2
 ```
 
-Inside the router, check the four interfaces, default route and services.
+Inside the router, check the five interfaces, default route and services.
 
 ```bash
 ip -br addr

@@ -1,6 +1,12 @@
 locals {
   region = "lab-1"
 
+  management = {
+    cidr       = "192.168.100.0/24"
+    bridge     = "br-lab-mgmt"
+    router_mac = "52:54:00:04:00:01"
+  }
+
   availability_zones = {
     az-a = {
       cidr       = "192.168.101.0/24"

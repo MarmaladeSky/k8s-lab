@@ -46,6 +46,8 @@ class DeploymentTests(unittest.TestCase):
             result = "\n".join(self.domains)
         elif args[0] == "ip":
             result = '[{"dst": "default"}]'
+        elif args[0] == "dig":
+            result = lab.ROUTER_IP
         elif args[0] == "ssh-keygen":
             if "-y" in args:
                 result = "derived public key"
@@ -132,6 +134,7 @@ class DeploymentTests(unittest.TestCase):
             "provision_vms",
             "export_topology",
             "wait_for_router",
+            "wait_for_management_network",
             "generate_talos_config",
             "install_talos",
             "bootstrap_kubernetes",

@@ -65,11 +65,13 @@
 
           systemd.network.enable = true;
           networking.useDHCP = false;
+          networking.nftables.enable = true;
 
           networking.nat = {
             enable = true;
             externalInterface = "wan";
             internalInterfaces = [
+              "mgmt"
               "lan-a"
               "lan-b"
               "lan-c"
@@ -78,28 +80,19 @@
 
           networking.firewall = {
             enable = true;
+            filterForward = true;
 
-            interfaces = nixpkgs.lib.genAttrs [ "wan" "lan-a" "lan-b" "lan-c" ] (
-              name:
-              if name == "wan" then
-                {
-                  allowedTCPPorts = [
-                    22
-                    6443
-                  ];
-                }
-              else
-                {
-                  allowedTCPPorts = [
-                    53
-                    6443
-                  ];
-                  allowedUDPPorts = [
-                    53
-                    67
-                  ];
-                }
-            );
+            interfaces = {
+              wan.allowedTCPPorts = [ 22 6443 ];
+            } // nixpkgs.lib.genAttrs [ "mgmt" "lan-a" "lan-b" "lan-c" ] (name: {
+              allowedTCPPorts = [ 53 ] ++ nixpkgs.lib.optional (name != "mgmt") 6443;
+              allowedUDPPorts = [ 53 67 ];
+            });
+
+            # NAT allows outbound traffic. Only Kubernetes zones route to each other.
+            extraForwardRules = ''
+              iifname "lan-*" oifname "lan-*" accept
+            '';
           };
 
           systemd.network.links = {
@@ -108,6 +101,10 @@
               linkConfig.Name = "wan";
             };
 
+            "10-mgmt" = {
+              matchConfig.MACAddress = "52:54:00:04:00:01";
+              linkConfig.Name = "mgmt";
+            };
             "10-lan-a" = {
               matchConfig.MACAddress = "52:54:00:01:00:01";
               linkConfig.Name = "lan-a";
@@ -126,6 +123,10 @@
             "10-wan" = {
               matchConfig.Name = "wan";
               networkConfig.DHCP = "ipv4";
+            };
+            "10-mgmt" = {
+              matchConfig.Name = "mgmt";
+              address = [ "192.168.100.1/24" ];
             };
             "10-lan-a" = {
               matchConfig.Name = "lan-a";
@@ -149,6 +150,7 @@
 
             settings = {
               interface = [
+                "mgmt"
                 "lan-a"
                 "lan-b"
                 "lan-c"
@@ -158,9 +160,14 @@
               bind-dynamic = true;
               except-interface = "lo";
 
+              # Keep lab.test local and leave Talos DHCP hostnames unchanged.
+              domain = "lab.test,192.168.100.0/24,local";
+              host-record = "router.lab.test,192.168.200.2";
+
               dhcp-host = builtins.fromJSON (builtins.readFile ./dhcp-hosts.json);
 
               dhcp-range = [
+                "192.168.100.100,192.168.100.199,12h"
                 "192.168.101.100,192.168.101.199,12h"
                 "192.168.102.100,192.168.102.199,12h"
                 "192.168.103.100,192.168.103.199,12h"
