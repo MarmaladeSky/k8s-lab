@@ -409,6 +409,9 @@ def loopback(ip):
 def generate_talos_config(topology):
     print("Generating Talos credentials and machine configurations")
     endpoint = loopback(topology["cp-1"]["ip"])
+    trusted_roots = output(
+        "jq", "-Rsc", "-f", TALOS / "patches/trusted-roots.jq", ROOT_CA
+    )
     run(
         "talosctl",
         "gen",
@@ -421,6 +424,8 @@ def generate_talos_config(topology):
         "/dev/vda",
         "--config-patch",
         "@cluster/talos/patches/network.yaml",
+        "--config-patch",
+        trusted_roots,
         "--config-patch-control-plane",
         "@cluster/talos/patches/kube-proxy.yaml",
         "--config-patch-control-plane",

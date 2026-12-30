@@ -81,6 +81,8 @@ class DeploymentTests(unittest.TestCase):
             elif args[2] == "destroy":
                 self.domains.clear()
                 lab.BACKUP.touch()
+        elif args[0] == "jq" and args[-1] == lab.ROOT_CA:
+            result = "trusted-roots-patch"
         elif args[0] == "nix":
             args[-1].symlink_to("/nonexistent-test-nix-output")
         elif args[:2] == ("talosctl", "gen"):
@@ -192,6 +194,11 @@ class DeploymentTests(unittest.TestCase):
         self.assertFalse(any(password in str(arg) for cmd in self.commands for arg in cmd))
         self.assertIn(f"key {lab.GIT_NAME}\ncertificate {lab.GIT_NAME}\n", self.inputs)
         self.assertIn(password + "\n", self.inputs)
+
+    def test_talos_nodes_trust_root_ca(self):
+        self.lab.deploy(yes=True)
+        config = next(cmd for cmd in self.commands if cmd[:2] == ("talosctl", "gen"))
+        self.assertEqual(config[config.index("trusted-roots-patch") - 1], "--config-patch")
 
     def test_missing_tools_fail_before_writes(self):
         self.missing.update({"virsh", "helm", "jq"})

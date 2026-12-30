@@ -13,8 +13,8 @@ Talos VMs on a single KVM host. Each zone has one control plane and two workers.
 
 The host provides NAT on `lab-wan` through `192.168.200.1`. The router provides
 DHCP, DNS, NTP and outbound NAT for management and the three Kubernetes zones.
-It routes traffic between zones and blocks forwarding between the zones and
-management in both directions. HAProxy serves the Kubernetes API on port `6443`.
+It routes traffic between zones and lets them reach management only at Forgejo on
+port `443`. HAProxy serves the Kubernetes API on port `6443`.
 
 Chrony serves the router's clock without external time servers. DHCP option 42
 advertises the router's address on each subnet. Existing guests pick it up at
@@ -37,7 +37,8 @@ applications, forward the `lab.test` zone to `192.168.100.1` in your local resol
 ## Forgejo
 
 Forgejo runs at `192.168.100.10` and serves `https://git.lab.test` inside the lab
-with a certificate signed by the lab's root CA. Open it from the host in a separate
+with a certificate signed by the lab's root CA. It is also the container registry,
+and Kubernetes nodes trust its certificate. Open it from the host in a separate
 browser profile. `BROWSER` must be a Chromium-based browser and defaults to
 `chromium`.
 
@@ -240,6 +241,7 @@ Generate the credentials once and keep `.secrets/` private.
 talosctl gen config k8s-lab https://192.168.200.2:6443 \
   --output .secrets --install-disk /dev/vda \
   --config-patch @cluster/talos/patches/network.yaml \
+  --config-patch "$(jq -Rsc -f cluster/talos/patches/trusted-roots.jq .secrets/root-ca.crt)" \
   --config-patch-control-plane @cluster/talos/patches/kube-proxy.yaml \
   --config-patch-control-plane 'machine: {certSANs: [127.168.101.10]}' \
   --config-patch-worker @cluster/talos/patches/lvm.yaml

@@ -39,7 +39,6 @@ KVM host
 ├── Management network · lab-mgmt
 │   ├── Git and CI       Forgejo · Crow CI server
 │   ├── CI runner        Crow CI agent and isolated builds
-│   ├── Artifacts        Harbor · Nexus
 │   ├── Identity         Authentik · OpenBao
 │   ├── Storage          SeaweedFS · backup repositories
 │   └── Monitoring       Grafana · VictoriaMetrics · Loki · Alertmanager · Uptime Kuma
@@ -66,8 +65,8 @@ Each phase has a check that can be performed entirely inside the lab. The
 - [ ] **1. Foundation.** Verify the [lab storage pool](#lab-storage-pool)
   location and time synchronization on the nodes. Check host and node access to
   management services and preserve SSH and Kubernetes API access.
-- [ ] **2. Development platform.** Create the root CA. Bootstrap Forgejo, Harbor
-  and package mirrors from local media. Clone a repository, pull a base image
+- [ ] **2. Development platform.** Create the root CA. Bootstrap Forgejo
+  and its registries from local media. Clone a repository, pull a base image
   and install build dependencies from a clean VM with internet access blocked.
 - [ ] **3. CI/CD.** Connect Crow CI to Forgejo, isolate the runner and
   bootstrap Argo CD. Deploy an Nginx example through a Git change and verify
@@ -114,20 +113,19 @@ effects of concurrent builds, indexing and backups.
 | Router                |      1 |            1 |      1 GiB |           1 |      1 GiB |
 | Git and CI server     |      1 |            2 |      4 GiB |           2 |      4 GiB |
 | CI runner             |      1 |            4 |      8 GiB |           4 |      8 GiB |
-| Registry and packages |      1 |            4 |      8 GiB |           4 |      8 GiB |
 | Identity and secrets  |      1 |            2 |      4 GiB |           2 |      4 GiB |
 | Object storage        |      1 |            4 |      8 GiB |           4 |      8 GiB |
 | Monitoring            |      1 |            4 |      8 GiB |           4 |      8 GiB |
 | Control planes        |      3 |            2 |      2 GiB |           6 |      6 GiB |
 | Workers               |      6 |            4 |      8 GiB |          24 |     48 GiB |
-| **Total**             | **16** |              |            |      **51** | **95 GiB** |
+| **Total**             | **15** |              |            |      **47** | **87 GiB** |
 
 ## Networking and names
 
 The KVM host connects directly to `lab-mgmt` through `br-lab-mgmt` at
 `192.168.100.2/24`. Use host and guest firewalls to control this traffic.
-The router at `192.168.100.1` blocks forwarding between management and the
-Kubernetes zones. Open specific paths as services need them.
+The router at `192.168.100.1` lets the Kubernetes zones reach only Forgejo on
+management. Open other paths as services need them.
 
 The router serves `lab.test` at `192.168.100.1`. Leave the host resolver
 unchanged. Distribute the internal CA certificate to the
@@ -140,8 +138,6 @@ signing key in `.secrets/` on the host.
 | `api.lab.test`      | HAProxy on port 6443, once the API certificate covers this name |
 | `git.lab.test`      | Forgejo                                                         |
 | `ci.lab.test`       | Crow CI                                                         |
-| `registry.lab.test` | Harbor                                                          |
-| `packages.lab.test` | Nexus                                                           |
 | `argocd.lab.test`   | Argo CD                                                         |
 | `auth.lab.test`     | Authentik                                                       |
 | `secrets.lab.test`  | OpenBao                                                         |
@@ -174,7 +170,7 @@ back it up before moving any state to a management service.
 | Terraform CLI and providers                                   | Local binaries, provider filesystem mirror and lock file              |
 | Nixpkgs, flake inputs and build dependencies                  | Locally available sources, store closures and binary cache            |
 | [Talos installation media](infrastructure/terraform/talos.tf) | Local ISO, installer images and matching administration tools         |
-| Kubernetes, Cilium, operators and application images          | Preloaded Harbor projects, including init containers and build images |
+| Kubernetes, Cilium, operators and application images          | Preloaded Forgejo registry, with init containers and build images     |
 | Helm charts and their dependencies                            | Internal OCI registry or packaged charts on disk                      |
 | npm, PyPI, Maven and Go modules                               | Preloaded repositories or vendored dependencies                       |
 | Public DNS and time services                                  | Internal DNS and a local Chrony time source                           |
@@ -182,7 +178,7 @@ back it up before moving any state to a management service.
 | Vulnerability databases                                       | Versioned local snapshots imported with scanner updates               |
 
 Inventory versions and checksums for each import. Include the images used to run
-Harbor itself. Replace the public URLs in the build and deployment inputs,
+CI builds. Replace the public URLs in the build and deployment inputs,
 including the [router flake](infrastructure/router/flake.nix) and
 [PostgreSQL image](platform/postgres/cluster.yaml). Disable upstream fallbacks,
 public DNS forwarding and outbound internet access, including the existing NAT
@@ -192,10 +188,10 @@ path through `lab-wan`. Test with empty client caches.
 
 1. Developers push changes to a microservice repository in Forgejo.
 2. A Crow CI runner tests the code, builds and scans an image, then pushes it
-   to Harbor. The runner has no production kubeconfig.
+   to Forgejo. The runner has no production kubeconfig.
 3. CI proposes an image digest change in the Forgejo GitOps repository.
 4. After review, Argo CD reads the desired configuration and applies it to the
-   target namespace. Talos nodes pull the image from Harbor.
+   target namespace. Talos nodes pull the image from Forgejo.
 5. Verify rollout health and exercise a Git revert with the example service.
 
 Separate platform and application permissions with Argo CD projects and
@@ -251,8 +247,8 @@ different operator.
 | ---------------------------- | ------------------------- | --------------- | -------------------------- |
 | Git hosting                  | Forgejo                   | Gitea           | GitLab CE                  |
 | CI pipelines                 | Crow CI                   | Forgejo Actions | Jenkins                    |
-| Container registry           | Harbor                    | Zot             | Forgejo Registry           |
-| Package repository           | Nexus Repository          | Pulp            | Forgejo Packages           |
+| Container registry           | Forgejo Registry          | Harbor          | Zot                        |
+| Package repository           | Forgejo Packages          | Nexus           | Pulp                       |
 | GitOps                       | Argo CD                   | Flux CD         | Fleet                      |
 | Kubernetes packaging         | Helm                      | Kustomize       | Carvel                     |
 | Deployment strategy          | Argo Rollouts             | Flagger         | Kubernetes rolling updates |
