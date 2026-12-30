@@ -38,6 +38,19 @@
             };
           };
 
+          services.chrony = {
+            enable = true;
+            servers = [ ];
+            enableRTCTrimming = false;
+
+            # Use the router's clock as the lab reference, even without internet.
+            # This /22 covers management and all three Kubernetes zones.
+            extraConfig = ''
+              local stratum 10
+              allow 192.168.100.0/22
+            '';
+          };
+
           services.haproxy = {
             enable = true;
 
@@ -86,7 +99,7 @@
               wan.allowedTCPPorts = [ 22 6443 ];
             } // nixpkgs.lib.genAttrs [ "mgmt" "lan-a" "lan-b" "lan-c" ] (name: {
               allowedTCPPorts = [ 53 ] ++ nixpkgs.lib.optional (name != "mgmt") 6443;
-              allowedUDPPorts = [ 53 67 ];
+              allowedUDPPorts = [ 53 67 123 ];
             });
 
             # NAT allows outbound traffic. Only Kubernetes zones route to each other.
@@ -165,6 +178,9 @@
               host-record = "router.lab.test,192.168.200.2";
 
               dhcp-host = builtins.fromJSON (builtins.readFile ./dhcp-hosts.json);
+
+              # DHCP option 42 uses the router address on the client's subnet.
+              dhcp-option = [ "option:ntp-server,0.0.0.0" ];
 
               dhcp-range = [
                 "192.168.100.100,192.168.100.199,12h"

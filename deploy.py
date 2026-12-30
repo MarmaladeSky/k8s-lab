@@ -252,10 +252,12 @@ def export_topology():
 
 def wait_for_router():
     wait_for(
-        "router SSH, DHCP and HAProxy",
+        "router SSH, DHCP, Chrony and HAProxy",
         *SSH,
         f"root@{ROUTER_IP}",
-        "systemctl is-active --quiet dnsmasq && systemctl is-active --quiet haproxy",
+        "systemctl is-active --quiet dnsmasq && "
+        "systemctl is-active --quiet chronyd && "
+        "systemctl is-active --quiet haproxy",
     )
 
 

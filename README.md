@@ -12,9 +12,13 @@ single KVM host. Each zone has one control plane and two workers.
 | az-c     | br-az-c     | 192.168.103.0/24 | —             | lan-c            | 192.168.103.1  |
 
 The host provides NAT on `lab-wan` through `192.168.200.1`. The router provides
-DHCP, DNS and outbound NAT for management and the three Kubernetes zones.
+DHCP, DNS, NTP and outbound NAT for management and the three Kubernetes zones.
 It routes traffic between zones and blocks forwarding between the zones and
 management in both directions. HAProxy serves the Kubernetes API on port `6443`.
+
+Chrony serves the router's clock without external time servers. DHCP option 42
+advertises the router's address on each subnet. Existing guests pick it up at
+lease renewal.
 
 ## Management network
 
@@ -142,14 +146,15 @@ Inside the router, check the five interfaces, default route and services.
 ```bash
 ip -br addr
 ip route
-systemctl is-active dnsmasq haproxy
+systemctl is-active dnsmasq chronyd haproxy
+chronyc tracking
 systemctl --failed
 sysctl net.ipv4.ip_forward
 ping -c 3 example.com
 ```
 
-Expect the addresses above, a default route via `192.168.200.1`, active dnsmasq
-and HAProxy, no failed units and forwarding set to 1. Client DHCP, DNS and NAT
+Expect the addresses above, a default route via `192.168.200.1`, active dnsmasq,
+Chrony and HAProxy, no failed units and forwarding set to 1. Client DHCP, DNS and NAT
 still need testing from a LAN VM.
 
 ### 5. Reach the Talos nodes
@@ -211,6 +216,7 @@ Wait for the control planes to restart. Bootstrap etcd once on `cp-1` only.
 ```bash
 export TALOSCONFIG="$PWD/.secrets/talosconfig"
 talosctl config endpoint 127.168.101.10
+talosctl -n 192.168.101.10 get timeservers
 talosctl -n 192.168.101.10 bootstrap
 ```
 
