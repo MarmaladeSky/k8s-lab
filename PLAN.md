@@ -14,8 +14,8 @@ a local copy of the software needed to bootstrap the lab.
 - [Terraform](infrastructure/terraform/) provisions five libvirt networks, a
   NixOS router and nine Talos VMs. Each of the three simulated zones has one
   control plane and two workers.
-- The [router](infrastructure/router/flake.nix) provides DHCP, DNS, routing and
-  NAT. The host reaches SSH at `192.168.200.2:22` and the Kubernetes API through
+- The [router](infrastructure/router/flake.nix) provides DHCP, DNS, NTP, routing
+  and NAT. The host reaches SSH at `192.168.200.2:22` and the Kubernetes API through
   HAProxy at `192.168.200.2:6443`.
 - [Cilium](platform/cilium/values.yaml) handles pod and Service networking.
   [OpenEBS LVM](platform/openebs/storageclass.yaml) uses each worker's `vg-data`
@@ -63,9 +63,10 @@ in case single sign-on is unavailable.
 Each phase has a check that can be performed entirely inside the lab. The
 [technology catalog](#technology-catalog) lists options for later experiments.
 
-- [ ] **1. Foundation.** Verify the management network, allocate storage pools
-  and configure host DNS, time and the internal CA. Check host and node access
-  to management services and preserve SSH and Kubernetes API access.
+- [ ] **1. Foundation.** Make the [lab storage pool](#lab-storage-pool) location
+  configurable, verify time synchronization on the nodes and set up the internal
+  CA. Check host and node access to management services and preserve SSH and
+  Kubernetes API access.
 - [ ] **2. Development platform.** Bootstrap Forgejo, Harbor and package mirrors
   from local media. Clone a repository, pull a base image and install build
   dependencies from a clean VM with internet access blocked.
@@ -94,21 +95,32 @@ Each phase has a check that can be performed entirely inside the lab. The
 
 ## Capacity and storage
 
-The host has two Xeon E5-2680 v4 CPUs, 28 physical cores, 56 hardware threads
-and 125 GiB of RAM. At planning time, about 97 GiB of RAM was available. Recheck
-free space and memory before provisioning.
+Check available memory and disk space before provisioning. Allow for growth
+of the [VM disks](infrastructure/terraform/storage.tf) and reserve space for
+restores. Keep backups on a different physical disk from the primary data.
 
-| Filesystem                                 | Free at planning time | Planning consideration                                 |
-| ------------------------------------------ | --------------------: | ------------------------------------------------------ |
-| Root, including `/var/lib/libvirt/k8s-lab` |                64 GiB | Existing VM images can grow as the guests write data   |
-| `/mnt/data1`                               |               ~12 TiB | Candidate for a separate libvirt pool and bulk storage |
-| `/mnt/data2`                               |              ~430 GiB | Limited space for a second copy of critical data       |
+### Lab storage pool
 
-The [current disks](infrastructure/terraform/storage.tf) have 480 GiB of
-combined virtual capacity across nine system disks and six worker data disks.
-Check actual allocation, growth and available space before adding images. Keep
-backup copies on a different physical disk from the primary data. Size retention
-to fit and reserve space for a restore.
+Use one libvirt directory pool, `k8s-lab`, for the router, Talos nodes and
+future management VMs. Keep the existing Terraform resource `libvirt_pool.lab`
+and all volume references. The pool location determines which filesystem
+provides capacity. Plan Kubernetes rebuilds separately so management VMs and
+their disks survive. A full lab destroy still removes all managed disks.
+
+1. Define `storage_pool_path` in `infrastructure/terraform/variables.tf`. Require
+   an absolute path and default to the current `/var/lib/libvirt/k8s-lab`.
+2. Set the pool's target path in `storage.tf` from that variable. Keep the
+   existing `deploy.py` commands and pool checks.
+3. Ignore `infrastructure/terraform/local.auto.tfvars` in Git. Document how to
+   override `storage_pool_path` in the README. Use a dedicated directory on
+   an already mounted filesystem.
+4. With the default path, verify that `terraform plan` proposes no storage
+   changes. On a fresh deployment with an override, verify that
+   `virsh -c qemu:///system pool-dumpxml k8s-lab` shows the chosen path.
+
+Choose the location before deploying. Changing the variable does not move
+existing disks. To relocate a disposable lab, destroy it with the original
+settings, change the path and redeploy.
 
 ### Proposed VM budget
 
@@ -136,8 +148,8 @@ The KVM host connects directly to `lab-mgmt` through `br-lab-mgmt` at
 The router at `192.168.100.1` blocks forwarding between management and the
 Kubernetes zones. Open specific paths as services need them.
 
-The router serves `lab.test` locally. Configure the host resolver to forward
-that zone to `192.168.100.1`. Distribute the internal CA certificate to the
+The router serves `lab.test` at `192.168.100.1`. Leave the host resolver
+unchanged. Distribute the internal CA certificate to the
 host, VMs, Talos nodes, build tools and workloads that need it. Keep the root
 signing key offline within the lab.
 
