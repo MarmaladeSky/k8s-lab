@@ -48,6 +48,7 @@ BROWSER=google-chrome-stable ./browser.sh
 ```
 
 Sign in as `lab-admin` with the password in `.secrets/forgejo-admin-password`.
+The deployer generates it only when the file is missing.
 Use the lab key for Git over SSH.
 
 ```bash
@@ -61,6 +62,14 @@ Zot runs on the same VM and caches images from `docker.io`, `ghcr.io`, `quay.io`
 `registry.k8s.io` for the Kubernetes nodes. If it is down, nodes pull from the
 internet. The cache lives in `.cache/images.img` and survives `destroy`. To clear it,
 delete the file after `destroy`.
+
+## Crow CI
+
+The Forgejo VM (4 vCPUs, 6 GiB RAM) also runs Crow and one Docker agent.
+`./browser.sh` opens Forgejo and `https://ci.lab.test:8443`. Sign in to Crow
+with Forgejo as `lab-admin` and authorize the application. Enable a repository
+in Crow to register its webhook. Only enable trusted repositories on this
+shared VM. The agent runs one workflow at a time.
 
 ## Argo CD
 
@@ -119,7 +128,7 @@ kubectl --kubeconfig .secrets/kubeconfig get nodes
 The script checks tools, routes and libvirt before creating anything. It
 refuses to overwrite an existing lab. It builds the router and Forgejo images,
 provisions the VMs with Terraform, checks management DNS from the host and starts
-Forgejo before installing Talos, Cilium, OpenEBS, CloudNativePG and Argo CD.
+Forgejo and Crow CI before installing Talos, Cilium, OpenEBS, CloudNativePG and Argo CD.
 Deployment finishes when all nine nodes and three `pg-blue` instances are ready.
 
 The script reuses `.secrets/k8s-lab` or generates a passphrase-free SSH key.
@@ -135,8 +144,8 @@ python3 deploy.py destroy
 
 Terraform removes the resources in its local state. If libvirt still reports
 lab resources, the script stops and keeps the files for recovery. Otherwise
-it removes generated files and preserves the root CA, image cache and SSH keys you
-supplied.
+it preserves the root CA, Forgejo admin password, image cache and any SSH keys
+you supplied.
 You can rerun `destroy` after fixing a failure. Both modes accept `--yes` to skip confirmation.
 
 ## Manual deployment
@@ -156,6 +165,7 @@ mv .secrets/k8s-lab.pub infrastructure/router/admin.pub
 cp infrastructure/router/admin.pub infrastructure/git/admin.pub
 step certificate create "k8s-lab root CA" .secrets/root-ca.crt .secrets/root-ca.key \
   --profile root-ca --not-after 87600h --no-password --insecure
+cp .secrets/root-ca.crt infrastructure/git/root-ca.crt
 terraform -chdir=infrastructure/terraform init
 ```
 
@@ -236,7 +246,15 @@ ssh -i .secrets/k8s-lab -o UserKnownHostsFile=.secrets/known_hosts root@192.168.
 ```
 
 Sign in with the printed password and add `infrastructure/router/admin.pub` as an
-SSH key in the user settings.
+SSH key in the user settings. Use the current Forgejo password to register
+Crow and start its server and agent.
+
+```bash
+read -rsp 'Forgejo password: ' password
+(umask 077 && printf '%s\n' "$password" > .secrets/forgejo-admin-password)
+unset password
+python3 -c 'import deploy; deploy.start_crow_server(); deploy.start_crow_agent()'
+```
 
 ### 5. Reach the Talos nodes
 

@@ -28,6 +28,7 @@ class DeploymentTests(unittest.TestCase):
         self.missing = set()
         self.domains = []
         self.fail_apply = False
+        self.oauth = {"client_id": "test-client", "client_secret": "test-oauth-secret"}
         self.disk_size = 20 * 1024**3
         self.install = {"phase": "installed"}
         self.reboot_pending = False
@@ -50,6 +51,8 @@ class DeploymentTests(unittest.TestCase):
             result = '[{"dst": "default"}]'
         elif args[0] == "dig":
             result = lab.ROUTER_IP
+        elif args[0] == "curl" and args[-1].endswith("/user/applications/oauth2"):
+            result = json.dumps(self.oauth)
         elif args[0] == "ssh-keygen":
             if "-y" in args:
                 result = "derived public key"
@@ -106,10 +109,11 @@ class DeploymentTests(unittest.TestCase):
             result = "test-kubeconfig"
         return subprocess.CompletedProcess(args, 0, stdout=result)
 
-    def assert_only_root_ca_left(self):
-        self.assertEqual(
-            {path.name for path in self.lab.SECRETS.iterdir()}, {"root-ca.crt", "root-ca.key"}
-        )
+    def assert_persistent_secrets(self, with_password=True):
+        expected = {"root-ca.crt", "root-ca.key"}
+        if with_password:
+            expected.add("forgejo-admin-password")
+        self.assertEqual({path.name for path in self.lab.SECRETS.iterdir()}, expected)
 
     def test_deploy_then_destroy_twice(self):
         lab = self.lab
@@ -132,7 +136,7 @@ class DeploymentTests(unittest.TestCase):
         lab.destroy(yes=True)
         lab.destroy(yes=True)
         self.assertEqual(sum("destroy" in cmd for cmd in self.commands), 1)
-        self.assert_only_root_ca_left()
+        self.assert_persistent_secrets()
         self.assertEqual(list(lab.TF.iterdir()), [])
 
     def test_destroy_after_each_interrupted_step(self):
@@ -150,6 +154,8 @@ class DeploymentTests(unittest.TestCase):
             "wait_for_router",
             "wait_for_management_network",
             "start_forgejo",
+            "start_crow_server",
+            "start_crow_agent",
             "generate_talos_config",
             "install_talos",
             "bootstrap_kubernetes",
@@ -173,9 +179,10 @@ class DeploymentTests(unittest.TestCase):
                     self.assertRaises(KeyboardInterrupt),
                 ):
                     lab.deploy(yes=True)
+                had_password = lab.FORGEJO_PASSWORD.exists()
                 lab.destroy(yes=True)
                 if lab.ROOT_CA_KEY.exists():
-                    self.assert_only_root_ca_left()
+                    self.assert_persistent_secrets(with_password=had_password)
                 else:
                     self.assertFalse(lab.SECRETS.exists())
                 for directory in (lab.TF, lab.ROUTER, lab.GIT, lab.TALOS):
@@ -187,9 +194,53 @@ class DeploymentTests(unittest.TestCase):
             lab.deploy(yes=True)
             (lab.SECRETS / "browser").mkdir()
             lab.destroy(yes=True)
-            self.assert_only_root_ca_left()
+            self.assert_persistent_secrets()
         subjects = [cmd[3] for cmd in self.commands if cmd[0] == "step"]
-        self.assertEqual(subjects, ["k8s-lab root CA", lab.GIT_NAME, lab.GIT_NAME])
+        self.assertEqual(subjects, ["k8s-lab root CA"] + [lab.GIT_NAME, lab.CI_NAME] * 2)
+
+    def test_crow_registration_and_credentials(self):
+        lab = self.lab
+        lab.deploy(yes=True)
+        self.assertEqual((lab.GIT / "root-ca.crt").read_bytes(), lab.ROOT_CA.read_bytes())
+        oauth = next(cmd for cmd in self.commands if str(cmd[-1]).endswith("/applications/oauth2"))
+        application = json.loads(oauth[oauth.index("--json") + 1])
+        self.assertTrue(application["confidential_client"])
+        self.assertEqual(application["redirect_uris"], ["https://ci.lab.test:8443/authorize"])
+        self.assertIn(f"key {lab.CI_NAME}\ncertificate {lab.CI_NAME}\n", self.inputs)
+        server = next(data for data in self.inputs if data and "CROW_FORGEJO_CLIENT=" in data)
+        agent = next(data for data in self.inputs if data and "CROW_AGENT_SECRET=" in data)
+        self.assertIn("CROW_FORGEJO_SECRET=test-oauth-secret\n", server)
+        self.assertNotIn("test-oauth-secret", str(self.commands))
+        self.assertNotIn(agent.strip().split("=")[1], str(self.commands))
+        self.assertIn("systemctl start docker-crow-agent", [cmd[-1] for cmd in self.commands])
+
+    def test_missing_oauth_secret_stops_before_crow_and_cleans_up(self):
+        self.oauth.pop("client_secret")
+        with self.assertRaisesRegex(RuntimeError, "OAuth credentials"):
+            self.lab.deploy(yes=True)
+        self.assertFalse(any("docker-crow" in str(cmd) for cmd in self.commands))
+        self.lab.destroy(yes=True)
+        self.assert_persistent_secrets()
+
+    def test_forgejo_password_survives_destroy_and_is_reused(self):
+        lab = self.lab
+        lab.deploy(yes=True)
+        password = lab.FORGEJO_PASSWORD.read_text()
+        lab.destroy(yes=True)
+        self.assertEqual(lab.FORGEJO_PASSWORD.read_text(), password)
+        lab.deploy(yes=True)
+        self.assertEqual(self.inputs.count(password), 2)
+
+    def test_supplied_forgejo_password_is_preserved(self):
+        lab = self.lab
+        lab.SECRETS.mkdir()
+        password = 'test "quoted" \\ password'
+        lab.FORGEJO_PASSWORD.write_text(password)
+        lab.deploy(yes=True)
+        self.assertIn(password + "\n", self.inputs)
+        self.assertIn('user = "lab-admin:test \\"quoted\\" \\\\ password"\n', self.inputs)
+        lab.destroy(yes=True)
+        self.assertEqual(lab.FORGEJO_PASSWORD.read_text(), password)
 
     def test_forgejo_gets_certificate_and_password_only_through_stdin(self):
         lab = self.lab
@@ -237,7 +288,7 @@ class DeploymentTests(unittest.TestCase):
         lab.destroy(yes=True)
         self.assertFalse(self.domains)
         self.assertFalse(lab.STATE.exists())
-        self.assert_only_root_ca_left()
+        self.assert_persistent_secrets(with_password=False)
 
     def test_tunnel_failure_stops_before_install(self):
         self.ssh.return_value.__enter__.return_value.stdout.readline.return_value = b""
@@ -246,7 +297,7 @@ class DeploymentTests(unittest.TestCase):
         self.ssh.return_value.__exit__.assert_called_once()
         self.assertFalse(any("apply-config" in cmd for cmd in self.commands))
         self.lab.destroy(yes=True)
-        self.assert_only_root_ca_left()
+        self.assert_persistent_secrets()
 
     def test_wrong_disk_closes_tunnel_without_installing(self):
         self.disk_size = 50 * 1024**3

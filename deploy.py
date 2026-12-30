@@ -38,6 +38,8 @@ BACKUP = TF / "terraform.tfstate.backup"
 ROUTER_IP = "192.168.200.2"
 GIT_IP = "192.168.100.10"
 GIT_NAME = "git.lab.test"
+CI_NAME = "ci.lab.test"
+CI_URL = f"https://{CI_NAME}:8443"
 FORGEJO_ADMIN = "lab-admin"
 MANAGEMENT_DNS = "192.168.100.1"
 MANAGEMENT_HOST_IP = "192.168.100.2"
@@ -83,6 +85,8 @@ def deploy(yes):
     wait_for_router()
     wait_for_management_network()
     start_forgejo()
+    start_crow_server()
+    start_crow_agent()
     generate_talos_config(topology)
     with ssh_tunnel(topology):
         install_talos(topology)
@@ -100,7 +104,8 @@ def deploy(yes):
 def destroy(yes):
     print(
         "Destroying this lab deletes all lab VMs, disks (including PostgreSQL), "
-        "networks and generated credentials. The root CA and image cache are kept."
+        "networks and temporary credentials. The root CA, Forgejo admin password "
+        "and image cache are kept."
     )
     if not yes and input("Type destroy to continue: ") != "destroy":
         raise SystemExit("Cancelled.")
@@ -267,6 +272,7 @@ def export_router_inventory():
 def build_images():
     IMAGES.mkdir(exist_ok=True)
     shutil.copyfile(PUBLIC_KEY, GIT / "admin.pub")
+    shutil.copyfile(ROOT_CA, GIT / "root-ca.crt")
     for name in ("router", "git"):
         print(f"Building the {name} image")
         run(
@@ -390,14 +396,22 @@ def forgejo_request(path, *flags):
     )
 
 
+def forgejo_password():
+    password = FORGEJO_PASSWORD.read_text().removesuffix("\n")
+    if not password.strip() or "\n" in password:
+        raise RuntimeError("Expected one non-empty line in .secrets/forgejo-admin-password")
+    return password
+
+
 def create_forgejo_admin(host):
     print(f"Creating Forgejo administrator {FORGEJO_ADMIN}")
-    password = secrets.token_urlsafe(24)
-    FORGEJO_PASSWORD.write_text(password + "\n")
+    if not FORGEJO_PASSWORD.exists():
+        FORGEJO_PASSWORD.write_text(secrets.token_urlsafe(24) + "\n")
+    password = forgejo_password()
     run(
         *SSH,
         host,
-        "read -r password && runuser -u forgejo -- forgejo"
+        "IFS= read -r password && runuser -u forgejo -- forgejo"
         " --work-path /var/lib/forgejo"
         " --config /var/lib/forgejo/custom/conf/app.ini"
         f" admin user create --admin --username {FORGEJO_ADMIN}"
@@ -410,8 +424,8 @@ def create_forgejo_admin(host):
 
 
 def forgejo_post(path, body):
-    password = FORGEJO_PASSWORD.read_text().strip()
-    output(
+    password = forgejo_password().replace("\\", "\\\\").replace('"', '\\"')
+    return output(
         *forgejo_request(path, "--config", "-", "--json", json.dumps(body)),
         input=f'user = "{FORGEJO_ADMIN}:{password}"\n',
     )
@@ -427,6 +441,65 @@ def push_repository():
         "HEAD:refs/heads/master",
         env=os.environ | {"GIT_SSH_COMMAND": shlex.join(map(str, SSH))},
     )
+
+
+# Crow CI
+
+
+def start_crow_server():
+    print("Registering Crow CI with Forgejo")
+    application = {
+        "name": "Crow CI",
+        "confidential_client": True,
+        "redirect_uris": [f"{CI_URL}/authorize"],
+    }
+    oauth = json.loads(forgejo_post("/api/v1/user/applications/oauth2", application))
+    if not oauth.get("client_id") or not oauth.get("client_secret"):
+        raise RuntimeError("Forgejo did not return Crow OAuth credentials")
+
+    host = f"root@{GIT_IP}"
+    run(
+        *SSH,
+        host,
+        "umask 077 && install -d -m 750 -g haproxy /var/lib/crow"
+        " && cd /var/lib/crow && cat > tls.pem && chown haproxy:haproxy tls.pem"
+        " && systemctl start haproxy",
+        input=sign_certificate(CI_NAME),
+    )
+    run(
+        *SSH,
+        host,
+        "umask 077 && cat > /var/lib/crow/agent.env",
+        input=f"CROW_AGENT_SECRET={secrets.token_hex(32)}\n",
+    )
+    run(
+        *SSH,
+        host,
+        "umask 077 && cat > /var/lib/crow/server.env && systemctl start docker-crow-server",
+        input=(
+            f"CROW_FORGEJO_CLIENT={oauth['client_id']}\n"
+            f"CROW_FORGEJO_SECRET={oauth['client_secret']}\n"
+            f"CROW_GRPC_SECRET={secrets.token_hex(32)}\n"
+        ),
+    )
+    wait_for(
+        "Crow CI server",
+        "curl",
+        "--fail",
+        "--silent",
+        "--show-error",
+        "--cacert",
+        ROOT_CA,
+        "--resolve",
+        f"{CI_NAME}:8443:{GIT_IP}",
+        f"{CI_URL}/readyz",
+    )
+
+
+def start_crow_agent():
+    host = f"root@{GIT_IP}"
+    run(*SSH, host, "systemctl start docker-crow-agent")
+    wait_for("Crow CI agent", *SSH, host, "curl -fsS http://127.0.0.1:3000/healthz")
 
 
 # Talos and Kubernetes
@@ -762,7 +835,6 @@ def clean_local_files():
         "kubeconfig",
         "known_hosts",
         "known_hosts.old",
-        FORGEJO_PASSWORD.name,
     ):
         (SECRETS / name).unlink(missing_ok=True)
     if GENERATED_KEY.exists():
@@ -774,6 +846,7 @@ def clean_local_files():
     for name in ("dhcp-hosts.json", "control-planes.json"):
         (ROUTER / name).unlink(missing_ok=True)
     (GIT / "admin.pub").unlink(missing_ok=True)
+    (GIT / "root-ca.crt").unlink(missing_ok=True)
     (TALOS / "topology.json").unlink(missing_ok=True)
     for name in ("router", "git"):
         if (IMAGES / name).is_symlink():

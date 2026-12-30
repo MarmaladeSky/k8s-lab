@@ -39,8 +39,8 @@ resource "libvirt_volume" "git" {
 resource "libvirt_domain" "git" {
   name        = "lab-git"
   type        = "kvm"
-  vcpu        = 1
-  memory      = 1024
+  vcpu        = 4
+  memory      = 6144
   memory_unit = "MiB"
   running     = true
 

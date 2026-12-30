@@ -1,5 +1,5 @@
 {
-  description = "Forgejo and image cache VM";
+  description = "Forgejo, Crow CI and image cache VM";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
 
@@ -8,6 +8,7 @@
       system = "x86_64-linux";
 
       modules = [
+        ./crow.nix
         ({ config, lib, pkgs, ... }:
         let
           tls = "${config.services.forgejo.stateDir}/tls.pem";
@@ -64,7 +65,7 @@
 
           systemd.network.enable = true;
           systemd.network.networks."10-mgmt" = {
-            matchConfig.Type = "ether";
+            matchConfig.Driver = "virtio_net";
             address = [ "192.168.100.10/24" ];
             gateway = [ "192.168.100.1" ];
             dns = [ "192.168.100.1" ];
@@ -84,6 +85,8 @@
             ./admin.pub
           ];
 
+          security.pki.certificateFiles = [ ./root-ca.crt ];
+
           services.forgejo = {
             enable = true;
 
@@ -98,6 +101,7 @@
               };
               service.DISABLE_REGISTRATION = true;
               session.COOKIE_SECURE = true;
+              webhook.ALLOWED_HOST_LIST = "ci.lab.test";
             };
           };
 

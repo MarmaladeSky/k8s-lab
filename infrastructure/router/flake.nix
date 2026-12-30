@@ -179,6 +179,7 @@
               host-record = [
                 "router.lab.test,192.168.200.2"
                 "git.lab.test,192.168.100.10"
+                "ci.lab.test,192.168.100.10"
               ];
 
               dhcp-host = builtins.fromJSON (builtins.readFile ./dhcp-hosts.json);

@@ -11,6 +11,6 @@ root_ca_hash=$(openssl x509 -in .secrets/root-ca.crt -pubkey -noout \
 exec "${BROWSER:-chromium}" \
   --user-data-dir="$PWD/.secrets/browser" \
   --no-first-run \
-  --host-resolver-rules="MAP git.lab.test 192.168.100.10" \
+  --host-resolver-rules="MAP git.lab.test 192.168.100.10, MAP ci.lab.test 192.168.100.10" \
   --ignore-certificate-errors-spki-list="$root_ca_hash" \
-  https://git.lab.test
+  https://git.lab.test https://ci.lab.test:8443

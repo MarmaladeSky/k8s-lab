@@ -9,6 +9,7 @@ __pycache__/
 /infrastructure/terraform/images/
 
 /infrastructure/git/admin.pub
+/infrastructure/git/root-ca.crt
 /infrastructure/git/result
 
 /infrastructure/router/result
