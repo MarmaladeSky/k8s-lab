@@ -196,6 +196,37 @@ Expect nine `Ready` nodes, three per zone. Use this command to reconnect.
 k9s --kubeconfig .secrets/kubeconfig
 ```
 
+### 9. Deploy PostgreSQL with CloudNativePG
+
+Install OpenEBS LVM and CloudNativePG, then create `pg-blue`.
+
+```bash
+kubectl --kubeconfig .secrets/kubeconfig apply -f platform/openebs/namespace.yaml
+helm upgrade --install lvm-localpv lvm-localpv --repo https://openebs.github.io/lvm-localpv/ \
+  --version 1.10.1 --kubeconfig .secrets/kubeconfig -n openebs \
+  -f platform/openebs/values.yaml --wait
+kubectl --kubeconfig .secrets/kubeconfig apply -f platform/openebs/storageclass.yaml
+
+helm upgrade --install cnpg cloudnative-pg --repo https://cloudnative-pg.github.io/charts/ \
+  --version 0.30.0 --kubeconfig .secrets/kubeconfig -n cnpg-system --create-namespace \
+  -f platform/cloudnative-pg/values.yaml --wait
+
+kubectl --kubeconfig .secrets/kubeconfig apply -f platform/postgres/namespace.yaml
+kubectl --kubeconfig .secrets/kubeconfig apply -f platform/postgres/cluster.yaml
+kubectl --kubeconfig .secrets/kubeconfig -n postgres wait cluster.postgresql.cnpg.io/pg-blue \
+  --for=condition=Ready --for=jsonpath='{.status.readyInstances}'=3 --timeout=10m
+kubectl --kubeconfig .secrets/kubeconfig -n postgres get pods,pvc -o wide
+```
+
+Expect three `Bound` claims and one ready PostgreSQL pod per zone. Applications
+use `pg-blue-rw.postgres.svc.cluster.local:5432`. For temporary access from
+the host at `127.0.0.1:15432`, run this command.
+
+```bash
+kubectl --kubeconfig .secrets/kubeconfig -n postgres port-forward \
+  --address 127.0.0.1 svc/pg-blue-rw 15432:5432
+```
+
 ## Updating the router
 
 Repeat step 3 after inventory changes. For Nix-only changes, run just the final
