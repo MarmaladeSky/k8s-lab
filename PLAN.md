@@ -97,13 +97,12 @@ Each phase has a check that can be performed entirely inside the lab. The
 
 Check available memory and disk space before provisioning. Allow for growth
 of the [VM disks](infrastructure/terraform/storage.tf) and reserve space for
-restores. Keep backups on a different physical disk from the primary data.
+restores.
 
 ### Lab storage pool
 
 The router, Talos nodes and management VMs share one libvirt storage pool,
-`k8s-lab`. Kubernetes rebuilds must preserve management VMs and their disks.
-A full lab destroy removes all managed disks.
+`k8s-lab`. A full lab destroy removes all managed disks.
 
 ### Proposed VM budget
 
