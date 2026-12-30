@@ -37,8 +37,8 @@ KVM host
 ├── Host access via lab-wan
 │   └── NixOS router · HAProxy · dnsmasq · Chrony
 ├── Management network
-│   ├── Git and CI       Forgejo · Woodpecker server
-│   ├── CI runner        Woodpecker agent and isolated builds
+│   ├── Git and CI       Forgejo · Crow CI server
+│   ├── CI runner        Crow CI agent and isolated builds
 │   ├── Artifacts        Harbor · Nexus
 │   ├── Identity         Authentik · OpenBao · step-ca
 │   ├── Storage          SeaweedFS · backup repositories
@@ -69,7 +69,7 @@ Each phase has a check that can be performed entirely inside the lab. The
 - [ ] **2. Development platform.** Bootstrap Forgejo, Harbor and package mirrors
   from local media. Clone a repository, pull a base image and install build
   dependencies from a clean VM with internet access blocked.
-- [ ] **3. CI/CD.** Connect Woodpecker to Forgejo, isolate the runner and
+- [ ] **3. CI/CD.** Connect Crow CI to Forgejo, isolate the runner and
   bootstrap Argo CD. Deploy an Nginx example through a Git change and verify
   that reverting the change restores the previous version.
 - [ ] **4. Identity and secrets.** Connect Forgejo, Argo CD and Grafana to
@@ -147,7 +147,7 @@ it. Keep the root signing key offline within the lab.
 | `router.lab.test`   | NixOS router                                                    |
 | `api.lab.test`      | HAProxy on port 6443, once the API certificate covers this name |
 | `git.lab.test`      | Forgejo                                                         |
-| `ci.lab.test`       | Woodpecker                                                      |
+| `ci.lab.test`       | Crow CI                                                         |
 | `registry.lab.test` | Harbor                                                          |
 | `packages.lab.test` | Nexus                                                           |
 | `argocd.lab.test`   | Argo CD                                                         |
@@ -199,7 +199,7 @@ path through `lab-wan`. Test with empty client caches.
 ## Delivery workflow
 
 1. Developers push changes to a microservice repository in Forgejo.
-2. A Woodpecker runner tests the code, builds and scans an image, then pushes it
+2. A Crow CI runner tests the code, builds and scans an image, then pushes it
    to Harbor. The runner has no production kubeconfig.
 3. CI proposes an image digest change in the Forgejo GitOps repository.
 4. After review, Argo CD reads the desired configuration and applies it to the
@@ -258,7 +258,7 @@ different operator.
 | Resource                     | Recommended               | Alternative 1   | Alternative 2              |
 | ---------------------------- | ------------------------- | --------------- | -------------------------- |
 | Git hosting                  | Forgejo                   | Gitea           | GitLab CE                  |
-| CI pipelines                 | Woodpecker CI             | Forgejo Actions | Jenkins                    |
+| CI pipelines                 | Crow CI                   | Forgejo Actions | Jenkins                    |
 | Container registry           | Harbor                    | Zot             | Forgejo Registry           |
 | Package repository           | Nexus Repository          | Pulp            | Forgejo Packages           |
 | GitOps                       | Argo CD                   | Flux CD         | Fleet                      |
