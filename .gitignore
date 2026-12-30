@@ -7,6 +7,9 @@ __pycache__/
 /infrastructure/terraform/local.auto.tfvars
 /infrastructure/terraform/images/
 
+/infrastructure/git/admin.pub
+/infrastructure/git/result
+
 /infrastructure/router/result
 /infrastructure/router/dhcp-hosts.json
 /infrastructure/router/control-planes.json

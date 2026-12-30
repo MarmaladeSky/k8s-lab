@@ -21,6 +21,9 @@
           iproute2
           dig
           openssh
+          openssl
+          curl
+          step-cli
           jq
           talosctl
           kubectl

@@ -20,10 +20,11 @@ class DeploymentTests(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("deploy", script)
         self.lab = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.lab)
-        for directory in (self.lab.TF, self.lab.ROUTER, self.lab.TALOS):
+        for directory in (self.lab.TF, self.lab.ROUTER, self.lab.GIT, self.lab.TALOS):
             directory.mkdir(parents=True)
 
         self.commands = []
+        self.inputs = []
         self.missing = set()
         self.domains = []
         self.fail_apply = False
@@ -41,6 +42,7 @@ class DeploymentTests(unittest.TestCase):
     def command(self, args, **kwargs):
         lab = self.lab
         self.commands.append(args)
+        self.inputs.append(kwargs.get("input"))
         result = ""
         if args[0] == "virsh" and "list" in args:
             result = "\n".join(self.domains)
@@ -54,6 +56,9 @@ class DeploymentTests(unittest.TestCase):
             else:
                 lab.KEY.touch()
                 lab.KEY.with_suffix(".pub").touch()
+        elif args[0] == "step":
+            Path(args[4]).write_text(f"certificate {args[3]}\n")
+            Path(args[5]).write_text(f"key {args[3]}\n")
         elif args[0] == "terraform":
             if args[2] == "init":
                 (lab.TF / ".terraform/providers").mkdir(parents=True)
@@ -68,7 +73,7 @@ class DeploymentTests(unittest.TestCase):
                 if self.fail_apply:
                     self.domains = ["lab-router"]
                     raise subprocess.CalledProcessError(1, args)
-                self.domains = ["lab-router", *lab.NODES]
+                self.domains = list(lab.VMS)
             elif args[2] == "output":
                 result = json.dumps(
                     {node: {"ip": f"192.168.101.{i}"} for i, node in enumerate(lab.NODES, 10)}
@@ -77,7 +82,7 @@ class DeploymentTests(unittest.TestCase):
                 self.domains.clear()
                 lab.BACKUP.touch()
         elif args[0] == "nix":
-            lab.IMAGE.symlink_to("/nonexistent-test-nix-output")
+            args[-1].symlink_to("/nonexistent-test-nix-output")
         elif args[:2] == ("talosctl", "gen"):
             for name in ("talosconfig", "controlplane.yaml", "worker.yaml"):
                 (lab.SECRETS / name).touch()
@@ -98,6 +103,11 @@ class DeploymentTests(unittest.TestCase):
         elif args[0] == "talosctl" and "kubeconfig" in args:
             result = "test-kubeconfig"
         return subprocess.CompletedProcess(args, 0, stdout=result)
+
+    def assert_only_root_ca_left(self):
+        self.assertEqual(
+            {path.name for path in self.lab.SECRETS.iterdir()}, {"root-ca.crt", "root-ca.key"}
+        )
 
     def test_deploy_then_destroy_twice(self):
         lab = self.lab
@@ -120,7 +130,7 @@ class DeploymentTests(unittest.TestCase):
         lab.destroy(yes=True)
         lab.destroy(yes=True)
         self.assertEqual(sum("destroy" in cmd for cmd in self.commands), 1)
-        self.assertFalse(lab.SECRETS.exists())
+        self.assert_only_root_ca_left()
         self.assertEqual(list(lab.TF.iterdir()), [])
 
     def test_destroy_after_each_interrupted_step(self):
@@ -128,13 +138,15 @@ class DeploymentTests(unittest.TestCase):
         for step in (
             "check_prerequisites",
             "prepare_ssh_key",
+            "create_root_ca",
             "initialize_terraform",
             "export_router_inventory",
-            "build_router",
+            "build_images",
             "provision_vms",
             "export_topology",
             "wait_for_router",
             "wait_for_management_network",
+            "start_forgejo",
             "generate_talos_config",
             "install_talos",
             "bootstrap_kubernetes",
@@ -156,9 +168,30 @@ class DeploymentTests(unittest.TestCase):
                 ):
                     lab.deploy(yes=True)
                 lab.destroy(yes=True)
-                self.assertFalse(lab.SECRETS.exists())
-                for directory in (lab.TF, lab.ROUTER, lab.TALOS):
+                if lab.ROOT_CA_KEY.exists():
+                    self.assert_only_root_ca_left()
+                else:
+                    self.assertFalse(lab.SECRETS.exists())
+                for directory in (lab.TF, lab.ROUTER, lab.GIT, lab.TALOS):
                     self.assertEqual(list(directory.iterdir()), [])
+
+    def test_root_ca_survives_destroy_and_is_reused(self):
+        lab = self.lab
+        for _ in range(2):
+            lab.deploy(yes=True)
+            (lab.SECRETS / "browser").mkdir()
+            lab.destroy(yes=True)
+            self.assert_only_root_ca_left()
+        subjects = [cmd[3] for cmd in self.commands if cmd[0] == "step"]
+        self.assertEqual(subjects, ["k8s-lab root CA", lab.GIT_NAME, lab.GIT_NAME])
+
+    def test_forgejo_gets_certificate_and_password_only_through_stdin(self):
+        lab = self.lab
+        lab.deploy(yes=True)
+        password = lab.FORGEJO_PASSWORD.read_text().strip()
+        self.assertFalse(any(password in str(arg) for cmd in self.commands for arg in cmd))
+        self.assertIn(f"key {lab.GIT_NAME}\ncertificate {lab.GIT_NAME}\n", self.inputs)
+        self.assertIn(password + "\n", self.inputs)
 
     def test_missing_tools_fail_before_writes(self):
         self.missing.update({"virsh", "helm", "jq"})
@@ -182,7 +215,7 @@ class DeploymentTests(unittest.TestCase):
         lab.destroy(yes=True)
         self.assertFalse(self.domains)
         self.assertFalse(lab.STATE.exists())
-        self.assertFalse(lab.SECRETS.exists())
+        self.assert_only_root_ca_left()
 
     def test_tunnel_failure_stops_before_install(self):
         self.ssh.return_value.__enter__.return_value.stdout.readline.return_value = b""
@@ -191,7 +224,7 @@ class DeploymentTests(unittest.TestCase):
         self.ssh.return_value.__exit__.assert_called_once()
         self.assertFalse(any("apply-config" in cmd for cmd in self.commands))
         self.lab.destroy(yes=True)
-        self.assertFalse(self.lab.SECRETS.exists())
+        self.assert_only_root_ca_left()
 
     def test_wrong_disk_closes_tunnel_without_installing(self):
         self.disk_size = 50 * 1024**3

@@ -1,7 +1,7 @@
 # Local Kubernetes lab
 
-Terraform manages five libvirt networks, a NixOS router and nine Talos VMs on a
-single KVM host. Each zone has one control plane and two workers.
+Terraform manages five libvirt networks, a NixOS router, a Forgejo VM and nine
+Talos VMs on a single KVM host. Each zone has one control plane and two workers.
 
 | Network  | Bridge      | Subnet           | Host address  | Router interface | Router address |
 | -------- | ----------- | ---------------- | ------------- | ---------------- | -------------- |
@@ -34,6 +34,25 @@ for management VMs. Use `.10` through `.99` for static assignments. DHCP leases
 The deployer leaves the host resolver unchanged. To resolve lab names in host
 applications, forward the `lab.test` zone to `192.168.100.1` in your local resolver.
 
+## Forgejo
+
+Forgejo runs at `192.168.100.10` and serves `https://git.lab.test` inside the lab
+with a certificate signed by the lab's root CA. Open it from the host in a separate
+browser profile. `BROWSER` must be a Chromium-based browser and defaults to
+`chromium`.
+
+```bash
+BROWSER=google-chrome-stable ./browser.sh
+```
+
+Sign in as `lab-admin` with the password in `.secrets/forgejo-admin-password`.
+Use the lab key for Git over SSH.
+
+```bash
+export GIT_SSH_COMMAND="ssh -i $PWD/.secrets/k8s-lab -o IdentitiesOnly=yes -o UserKnownHostsFile=$PWD/.secrets/known_hosts"
+git clone forgejo@192.168.100.10:lab-admin/example.git
+```
+
 ## Prerequisites
 
 Use an x86-64 Linux host with KVM, system libvirt and Nix with flakes enabled.
@@ -41,8 +60,9 @@ On NixOS, enable `virtualisation.libvirtd.enable` and add your account to the
 `libvirtd` group.
 
 From the repository root, enter the development shell as your regular user.
-It provides Python, Terraform, `virsh`, `ip`, `dig`, OpenSSH, jq, `talosctl`,
-`kubectl`, Helm and K9s. Run the remaining commands inside the shell.
+It provides Python, Terraform, `virsh`, `ip`, `dig`, OpenSSH, OpenSSL, curl,
+`step`, jq, `talosctl`, `kubectl`, Helm and K9s. Run the remaining commands inside
+the shell.
 
 ```bash
 nix develop
@@ -69,16 +89,17 @@ kubectl --kubeconfig .secrets/kubeconfig get nodes
 ```
 
 The script checks tools, routes and libvirt before creating anything. It
-refuses to overwrite an existing lab. It builds the router, provisions the VMs
-with Terraform and checks management DNS from the host before installing Talos,
-Cilium, OpenEBS and CloudNativePG.
+refuses to overwrite an existing lab. It builds the router and Forgejo images,
+provisions the VMs with Terraform, checks management DNS from the host and starts
+Forgejo before installing Talos, Cilium, OpenEBS and CloudNativePG.
 Deployment finishes when all nine nodes and three `pg-blue` instances are ready.
 
 The script reuses `.secrets/k8s-lab` or generates a passphrase-free SSH key.
 It trusts the router's first SSH host key and records it in `.secrets/known_hosts`.
 
-**Destroy deletes all lab disks, including PostgreSQL data.** To remove the lab
-or clean up a failed deployment, run the following and type `destroy` to confirm.
+**Destroy deletes all lab disks, including PostgreSQL data and Git repositories.**
+To remove the lab or clean up a failed deployment, run the following and type
+`destroy` to confirm.
 
 ```bash
 python3 deploy.py destroy
@@ -86,8 +107,8 @@ python3 deploy.py destroy
 
 Terraform removes the resources in its local state. If libvirt still reports
 lab resources, the script stops and keeps the files for recovery. Otherwise
-it removes generated files and preserves SSH keys you supplied. You can rerun
-`destroy` after fixing a failure. Both modes accept `--yes` to skip confirmation.
+it removes generated files and preserves the root CA and SSH keys you supplied.
+You can rerun `destroy` after fixing a failure. Both modes accept `--yes` to skip confirmation.
 
 ## Manual deployment
 
@@ -95,13 +116,16 @@ Use these steps in Bash as an alternative to `python3 deploy.py deploy`.
 
 ### 1. Prepare local files
 
-Generate the lab key once. If you already have the key pair, reuse it.
+Generate the lab key and root CA once. If you already have them, reuse them.
 
 ```bash
 mkdir -p .secrets infrastructure/terraform/images
 chmod 700 .secrets
 ssh-keygen -t ed25519 -f .secrets/k8s-lab -C k8s-lab
 mv .secrets/k8s-lab.pub infrastructure/router/admin.pub
+cp infrastructure/router/admin.pub infrastructure/git/admin.pub
+step certificate create "k8s-lab root CA" .secrets/root-ca.crt .secrets/root-ca.key \
+  --profile root-ca --not-after 87600h --no-password --insecure
 terraform -chdir=infrastructure/terraform init
 ```
 
@@ -121,12 +145,14 @@ echo "$inventory" | jq -e '.control_planes | select(length == 3)' \
 Stop if either export fails. Expect three reservations and one control plane
 per zone.
 
-### 3. Build the router image
+### 3. Build the images
 
 ```bash
 cat infrastructure/router/dhcp-hosts.json infrastructure/router/control-planes.json
 nix build path:./infrastructure/router#nixosConfigurations.router.config.system.build.images.qemu \
   --out-link infrastructure/terraform/images/router
+nix build path:./infrastructure/git#nixosConfigurations.git.config.system.build.images.qemu \
+  --out-link infrastructure/terraform/images/git
 ```
 
 ### 4. Deploy and verify
@@ -163,9 +189,28 @@ Expect the addresses above, a default route via `192.168.200.1`, active dnsmasq,
 Chrony and HAProxy, no failed units and forwarding set to 1. Client DHCP, DNS and NAT
 still need testing from a LAN VM.
 
+Exit SSH. Sign the Forgejo certificate, start Forgejo and create the administrator.
+
+```bash
+step certificate create git.lab.test .secrets/git.crt .secrets/git.key \
+  --ca .secrets/root-ca.crt --ca-key .secrets/root-ca.key --bundle \
+  --not-after 8760h --no-password --insecure
+cat .secrets/git.key .secrets/git.crt \
+  | ssh -i .secrets/k8s-lab -o UserKnownHostsFile=.secrets/known_hosts root@192.168.100.10 \
+    'umask 077 && cd /var/lib/forgejo && cat > tls.pem && chown forgejo:forgejo tls.pem && systemctl start forgejo'
+rm .secrets/git.key .secrets/git.crt
+ssh -i .secrets/k8s-lab -o UserKnownHostsFile=.secrets/known_hosts root@192.168.100.10 \
+  runuser -u forgejo -- forgejo --work-path /var/lib/forgejo \
+  --config /var/lib/forgejo/custom/conf/app.ini admin user create --admin \
+  --username lab-admin --email lab-admin@lab.test --random-password
+```
+
+Sign in with the printed password and add `infrastructure/router/admin.pub` as an
+SSH key in the user settings.
+
 ### 5. Reach the Talos nodes
 
-Exit SSH. Run the remaining commands on the host from the repository root in
+Run the remaining commands on the host from the repository root in
 Bash.
 
 Export the node inventory and start the SSH tunnel. SSH stays silent after

@@ -5,9 +5,11 @@ import argparse
 import fcntl
 import json
 import os
+import secrets
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from contextlib import contextmanager
 from ipaddress import ip_network
@@ -16,7 +18,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 TF = ROOT / "infrastructure/terraform"
 ROUTER = ROOT / "infrastructure/router"
-IMAGE = TF / "images/router"
+GIT = ROOT / "infrastructure/git"
+IMAGES = TF / "images"
 TALOS = ROOT / "cluster/talos"
 SECRETS = ROOT / ".secrets"
 KEY = SECRETS / "k8s-lab"
@@ -24,15 +27,22 @@ PUBLIC_KEY = ROUTER / "admin.pub"
 GENERATED_KEY = SECRETS / ".generated-key"
 APPLY_STARTED = SECRETS / ".apply-started"
 KUBECONFIG = SECRETS / "kubeconfig"
+ROOT_CA = SECRETS / "root-ca.crt"
+ROOT_CA_KEY = SECRETS / "root-ca.key"
+FORGEJO_PASSWORD = SECRETS / "forgejo-admin-password"
 STATE = TF / "terraform.tfstate"
 BACKUP = TF / "terraform.tfstate.backup"
 
 ROUTER_IP = "192.168.200.2"
+GIT_IP = "192.168.100.10"
+GIT_NAME = "git.lab.test"
+FORGEJO_ADMIN = "lab-admin"
 MANAGEMENT_DNS = "192.168.100.1"
 MANAGEMENT_HOST_IP = "192.168.100.2"
 CONTROL_PLANES = ("cp-1", "cp-2", "cp-3")
 WORKERS = ("worker-1", "worker-2", "worker-3", "worker-4", "worker-5", "worker-6")
 NODES = CONTROL_PLANES + WORKERS
+VMS = ("lab-router", "lab-git") + NODES
 SUBNETS = (
     "192.168.200.0/24",
     "192.168.100.0/24",
@@ -61,13 +71,15 @@ SSH = (
 def deploy(yes):
     check_prerequisites()
     prepare_ssh_key()
+    create_root_ca()
     initialize_terraform()
     export_router_inventory()
-    build_router()
+    build_images()
     provision_vms(yes)
     topology = export_topology()
     wait_for_router()
     wait_for_management_network()
+    start_forgejo()
     generate_talos_config(topology)
     with ssh_tunnel(topology):
         install_talos(topology)
@@ -82,7 +94,7 @@ def deploy(yes):
 def destroy(yes):
     print(
         "Destroying this lab deletes all lab VMs, disks (including PostgreSQL), "
-        "networks and generated credentials."
+        "networks and generated credentials. The root CA is kept."
     )
     if not yes and input("Type destroy to continue: ") != "destroy":
         raise SystemExit("Cancelled.")
@@ -130,7 +142,7 @@ def check_no_libvirt_resources():
     """Check persistent and inactive objects too. Never delete by name alone."""
     require_tools("virsh")
     expected = {
-        "list": {"lab-router", *NODES},
+        "list": set(VMS),
         "net-list": {"lab-wan", "lab-mgmt", "az-a", "az-b", "az-c"},
         "pool-list": {"k8s-lab"},
     }
@@ -154,6 +166,8 @@ def check_prerequisites():
         "nix",
         "ssh",
         "ssh-keygen",
+        "step",
+        "curl",
         "talosctl",
         "jq",
         "kubectl",
@@ -184,7 +198,7 @@ def check_prerequisites():
 
 
 def prepare_ssh_key():
-    print("Preparing router SSH key")
+    print("Preparing lab SSH key")
     SECRETS.mkdir(exist_ok=True, mode=0o700)
     SECRETS.chmod(0o700)
     # Record ownership before writing so an interrupted keygen can be cleaned up.
@@ -196,6 +210,31 @@ def prepare_ssh_key():
         public_key = output("ssh-keygen", "-y", "-f", KEY)
         GENERATED_KEY.write_text("public")
         PUBLIC_KEY.write_text(public_key + "\n")
+
+
+def create_root_ca():
+    if ROOT_CA_KEY.exists():
+        return
+    print("Creating the root CA")
+    create_certificate(
+        "k8s-lab root CA", ROOT_CA, ROOT_CA_KEY, "87600h", "--profile", "root-ca"
+    )
+
+
+def create_certificate(subject, certificate, key, lifetime, *flags):
+    run(
+        "step",
+        "certificate",
+        "create",
+        subject,
+        certificate,
+        key,
+        "--not-after",
+        lifetime,
+        "--no-password",
+        "--insecure",
+        *flags,
+    )
 
 
 def initialize_terraform():
@@ -218,16 +257,18 @@ def export_router_inventory():
     (ROUTER / "control-planes.json").write_text(json.dumps(planes, indent=2) + "\n")
 
 
-def build_router():
-    print("Building the NixOS router")
-    IMAGE.parent.mkdir(exist_ok=True)
-    run(
-        "nix",
-        "build",
-        "path:./infrastructure/router#nixosConfigurations.router.config.system.build.images.qemu",
-        "--out-link",
-        IMAGE,
-    )
+def build_images():
+    IMAGES.mkdir(exist_ok=True)
+    shutil.copyfile(PUBLIC_KEY, GIT / "admin.pub")
+    for name in ("router", "git"):
+        print(f"Building the {name} image")
+        run(
+            "nix",
+            "build",
+            f"path:./infrastructure/{name}#nixosConfigurations.{name}.config.system.build.images.qemu",
+            "--out-link",
+            IMAGES / name,
+        )
 
 
 def provision_vms(yes):
@@ -236,7 +277,7 @@ def provision_vms(yes):
     flags = ["-auto-approve", "-input=false"] if yes else []
     run(*TERRAFORM, "apply", *flags)
     running = output(*VIRSH, "list", "--state-running", "--name").splitlines()
-    missing = {"lab-router", *NODES}.difference(running)
+    missing = set(VMS).difference(running)
     if missing:
         raise RuntimeError("VMs not running: " + ", ".join(sorted(missing)))
 
@@ -279,6 +320,82 @@ def wait_for_management_network():
         raise RuntimeError(
             f"Expected router.lab.test to resolve to {ROUTER_IP}, got {address!r}"
         )
+
+
+# Forgejo
+
+
+def start_forgejo():
+    host = f"root@{GIT_IP}"
+    wait_for("Forgejo VM SSH", *SSH, host, "true")
+    run(
+        *SSH,
+        host,
+        "umask 077 && cd /var/lib/forgejo && cat > tls.pem"
+        " && chown forgejo:forgejo tls.pem && systemctl start forgejo",
+        input=sign_certificate(GIT_NAME),
+    )
+    wait_for("Forgejo", *forgejo_request("/api/healthz"))
+    create_forgejo_admin(host)
+
+
+def sign_certificate(name):
+    """Return the private key and certificate chain in one PEM document."""
+    with tempfile.TemporaryDirectory(dir=SECRETS) as folder:
+        certificate = Path(folder) / "tls.crt"
+        key = Path(folder) / "tls.key"
+        # browser.sh recognizes the root, so the server must send it too.
+        create_certificate(
+            name,
+            certificate,
+            key,
+            "8760h",
+            "--ca",
+            ROOT_CA,
+            "--ca-key",
+            ROOT_CA_KEY,
+            "--bundle",
+        )
+        return key.read_text() + certificate.read_text()
+
+
+def forgejo_request(path, *flags):
+    return (
+        "curl",
+        "--silent",
+        "--show-error",
+        "--fail",
+        "--cacert",
+        ROOT_CA,
+        "--resolve",
+        f"{GIT_NAME}:443:{GIT_IP}",
+        *flags,
+        f"https://{GIT_NAME}{path}",
+    )
+
+
+def create_forgejo_admin(host):
+    print(f"Creating Forgejo administrator {FORGEJO_ADMIN}")
+    password = secrets.token_urlsafe(24)
+    FORGEJO_PASSWORD.write_text(password + "\n")
+    run(
+        *SSH,
+        host,
+        "read -r password && runuser -u forgejo -- forgejo"
+        " --work-path /var/lib/forgejo"
+        " --config /var/lib/forgejo/custom/conf/app.ini"
+        f" admin user create --admin --username {FORGEJO_ADMIN}"
+        f" --email {FORGEJO_ADMIN}@lab.test --must-change-password=false"
+        ' --password "$password"',
+        input=password + "\n",
+    )
+    key = {"title": "k8s-lab", "key": PUBLIC_KEY.read_text().strip()}
+    output(
+        *forgejo_request(
+            "/api/v1/user/keys", "--config", "-", "--json", json.dumps(key)
+        ),
+        input=f'user = "{FORGEJO_ADMIN}:{password}"\n',
+    )
 
 
 # Talos and Kubernetes
@@ -569,7 +686,6 @@ def destroy_infrastructure():
 def clean_local_files():
     print("Removing generated lab files")
     for name in (
-        "inventory.tfplan",
         "dhcp-hosts.json",
         "control-planes.json",
         "controlplane.yaml",
@@ -578,6 +694,7 @@ def clean_local_files():
         "kubeconfig",
         "known_hosts",
         "known_hosts.old",
+        FORGEJO_PASSWORD.name,
     ):
         (SECRETS / name).unlink(missing_ok=True)
     if GENERATED_KEY.exists():
@@ -588,14 +705,17 @@ def clean_local_files():
         GENERATED_KEY.unlink()
     for name in ("dhcp-hosts.json", "control-planes.json"):
         (ROUTER / name).unlink(missing_ok=True)
+    (GIT / "admin.pub").unlink(missing_ok=True)
     (TALOS / "topology.json").unlink(missing_ok=True)
-    if IMAGE.is_symlink():
-        IMAGE.unlink()
-    if (TF / ".terraform").exists():
-        shutil.rmtree(TF / ".terraform")
+    for name in ("router", "git"):
+        if (IMAGES / name).is_symlink():
+            (IMAGES / name).unlink()
+    for directory in (TF / ".terraform", SECRETS / "browser"):
+        if directory.exists():
+            shutil.rmtree(directory)
     for path in (STATE, BACKUP, APPLY_STARTED):
         path.unlink(missing_ok=True)
-    for directory in (IMAGE.parent, SECRETS):
+    for directory in (IMAGES, SECRETS):
         if directory.is_dir() and not any(directory.iterdir()):
             directory.rmdir()
 
