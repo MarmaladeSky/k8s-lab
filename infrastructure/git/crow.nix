@@ -4,6 +4,36 @@ let
   caBundle = "/etc/ssl/certs/ca-certificates.crt";
   caMount = "${caBundle}:${caBundle}:ro";
 
+  kaniko = pkgs.dockerTools.buildLayeredImage {
+    name = "localhost/kaniko";
+    tag = "1";
+    extraCommands = ''
+      mkdir kaniko
+      ln -s ${pkgs.kaniko}/bin/executor kaniko/executor
+    '';
+  };
+
+  # Crow can bind a secret to a plugin and event. Enforce the ref here as well.
+  publish = pkgs.writeShellScript "publish-nginx" ''
+    set -eu
+    [[ "$CI_PIPELINE_EVENT" == push && "$CI_COMMIT_REF" == refs/heads/master ]] || exit 1
+    [[ "$CI_COMMIT_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
+
+    crane=${pkgs.go-containerregistry.crane}/bin/crane
+    image=git.lab.test/lab-admin/nginx-example
+    export HOME=/
+    printf '%s' "$PLUGIN_TOKEN" | "$crane" auth login git.lab.test -u lab-admin --password-stdin
+    "$crane" push image.tar "$image:$CI_COMMIT_SHA"
+    digest=$("$crane" digest "$image:$CI_COMMIT_SHA")
+    echo "$image@$digest"
+  '';
+
+  publisher = pkgs.dockerTools.buildLayeredImage {
+    name = "localhost/nginx-publisher";
+    tag = "1";
+    config.Entrypoint = [ "${publish}" ];
+  };
+
   crowImage = component: imageDigest: hash:
     pkgs.dockerTools.pullImage {
       imageName = "codefloe.com/crowci/crow-${component}";
@@ -96,4 +126,8 @@ in
   systemd.services.haproxy.unitConfig.ConditionPathExists = "/var/lib/crow/tls.pem";
   systemd.services.docker-crow-server.unitConfig.ConditionPathExists = "/var/lib/crow/server.env";
   systemd.services.docker-crow-agent.unitConfig.ConditionPathExists = "/var/lib/crow/agent.env";
+  systemd.services.docker-crow-agent.serviceConfig.ExecStartPre = [
+    "${pkgs.docker}/bin/docker load -i ${kaniko}"
+    "${pkgs.docker}/bin/docker load -i ${publisher}"
+  ];
 }

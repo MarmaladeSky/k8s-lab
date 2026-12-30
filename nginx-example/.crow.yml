@@ -1,5 +1,5 @@
 when:
-  - event: push
+  - event: [push, pull_request]
 
 steps:
   - name: validate-html
@@ -15,3 +15,29 @@ steps:
       - nginx
       - curl --fail --silent --show-error --retry 5 --retry-connrefused http://127.0.0.1/ -o /tmp/page.html
       - cmp index.html /tmp/page.html
+
+  - name: build
+    image: localhost/kaniko:1
+    entrypoint:
+      - /kaniko/executor
+      - --context=.
+      - --registry-mirror=git.lab.test:5000/docker.io
+      - --insecure-registry=git.lab.test:5000
+      - --build-arg=REVISION=${CI_COMMIT_SHA}
+      - --destination=git.lab.test/lab-admin/nginx-example:${CI_COMMIT_SHA}
+      - --no-push
+      - --no-push-cache
+      - --tar-path=image.tar
+
+  - name: scan
+    image: docker.io/aquasec/trivy@sha256:cffe3f5161a47a6823fbd23d985795b3ed72a4c806da4c4df16266c02accdd6f
+    entrypoint: [trivy, image, --scanners=vuln, --exit-code=0, --input=image.tar]
+
+  - name: publish
+    image: localhost/nginx-publisher:1
+    when:
+      - event: push
+        branch: master
+    settings:
+      token:
+        from_secret: forgejo_package_token

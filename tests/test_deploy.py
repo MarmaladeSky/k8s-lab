@@ -29,13 +29,17 @@ class DeploymentTests(unittest.TestCase):
 
         self.commands = []
         self.inputs = []
-        self.forgejo_posts = {}
+        self.json_posts = {}
         self.missing = set()
         self.domains = []
         self.fail_apply = False
         self.oauth = {"client_id": "test-client", "client_secret": "test-oauth-secret"}
         self.crow_config = 'window.CROW_CSRF = "test-csrf";'
         self.ci_status = "success"
+        self.package_token = "test-package-token"
+        self.image_ref = "git.lab.test/lab-admin/nginx-example@sha256:" + "a" * 64
+        self.image_revision = "abc123"
+        self.served_page = (self.lab.EXAMPLE / "index.html").read_text()
         self.disk_size = 20 * 1024**3
         self.install = {"phase": "installed"}
         self.reboot_pending = False
@@ -53,7 +57,7 @@ class DeploymentTests(unittest.TestCase):
         self.inputs.append(kwargs.get("input"))
         if args[0] == "curl" and "--config" in args:
             payload = kwargs["input"].splitlines()[1].removeprefix("json = ")
-            self.forgejo_posts[args[-1]] = json.loads(json.loads(payload))
+            self.json_posts[args[-1]] = json.loads(json.loads(payload))
         result = ""
         if args[0] == "virsh" and "list" in args:
             result = "\n".join(self.domains)
@@ -73,11 +77,18 @@ class DeploymentTests(unittest.TestCase):
         elif args[0] == "curl" and args[-1].endswith("/web-config.js"):
             result = self.crow_config
         elif args[0] == "curl" and args[-1].endswith("/repos?forge_remote_id=42"):
-            result = '{"active": true}'
+            result = '{"active": true, "id": 7}'
+        elif args[0] == "curl" and args[-1].endswith("/users/lab-admin/tokens"):
+            result = json.dumps({"sha1": self.package_token})
         elif args[0] == "curl" and args[-1].endswith("/nginx-example/contents"):
             result = '{"commit":{"sha":"abc123"}}'
         elif args[0] == "curl" and args[-1].endswith("/nginx-example/commits/abc123/status"):
             result = json.dumps({"statuses": [{"context": "ci/crow/push/test", "status": self.ci_status}]})
+        elif args[0] == "ssh" and args[-1].startswith("docker image inspect "):
+            labels = {"org.opencontainers.image.revision": self.image_revision}
+            result = json.dumps([{"RepoDigests": [self.image_ref], "Config": {"Labels": labels}}])
+        elif args[0] == "ssh" and args[-1].startswith("docker run "):
+            result = self.served_page
         elif args[0] == "ssh-keygen":
             if "-y" in args:
                 result = "derived public key"
@@ -228,7 +239,7 @@ class DeploymentTests(unittest.TestCase):
         lab = self.lab
         lab.deploy(yes=True)
         self.assertEqual((lab.GIT / "root-ca.crt").read_bytes(), lab.ROOT_CA.read_bytes())
-        application = self.forgejo_posts["https://git.lab.test/api/v1/user/applications/oauth2"]
+        application = self.json_posts["https://git.lab.test/api/v1/user/applications/oauth2"]
         self.assertTrue(application["confidential_client"])
         self.assertEqual(application["redirect_uris"], ["https://ci.lab.test:8443/authorize"])
         self.assertIn(f"key {lab.CI_NAME}\ncertificate {lab.CI_NAME}\n", self.inputs)
@@ -257,11 +268,26 @@ class DeploymentTests(unittest.TestCase):
             f"https://{lab.GIT_NAME}/api/v1/repos/lab-admin/nginx-example/contents"
         )
         self.assertLess(urls.index(activate), urls.index(contents))
+        secret = f"{lab.CI_URL}/api/v1/repos/7/secrets"
+        self.assertLess(urls.index(activate), urls.index(secret))
+        self.assertLess(urls.index(secret), urls.index(contents))
+        token = f"https://{lab.GIT_NAME}/api/v1/users/lab-admin/tokens"
+        self.assertEqual(self.json_posts[token]["scopes"], ["write:package"])
+        self.assertEqual(
+            self.json_posts[secret],
+            {
+                "name": "forgejo_package_token",
+                "value": self.package_token,
+                "events": ["push"],
+                "images": ["localhost/nginx-publisher:1"],
+            },
+        )
+        self.assertNotIn(self.package_token, str(self.commands))
         self.assertIn("X-CSRF-TOKEN: test-csrf\n", self.inputs)
         self.assertNotIn("test-csrf", str(self.commands))
         self.assertNotIn("test-state", str(self.commands))
         self.assertTrue(any(data and "granted=true" in data for data in self.inputs))
-        payload = self.forgejo_posts[contents]
+        payload = self.json_posts[contents]
         self.assertEqual(payload["branch"], "master")
         files = {f["path"]: base64.b64decode(f["content"]) for f in payload["files"]}
         self.assertEqual(set(files), {"index.html", "Dockerfile", ".crow.yml"})
@@ -280,8 +306,33 @@ class DeploymentTests(unittest.TestCase):
         self.ci_status = "failure"
         with self.assertRaisesRegex(RuntimeError, "nginx-example CI failure"):
             self.lab.deploy(yes=True)
+        self.assertNotIn("docker pull", str(self.commands))
         self.lab.destroy(yes=True)
         self.assert_persistent_secrets()
+
+    def test_missing_package_token_stops_before_first_push(self):
+        self.package_token = ""
+        with self.assertRaisesRegex(RuntimeError, "package token"):
+            self.lab.deploy(yes=True)
+        self.assertNotIn("nginx-example/contents", str(self.commands))
+
+    def test_wrong_image_revision_stops_before_running_it(self):
+        self.image_revision = "other"
+        with self.assertRaisesRegex(RuntimeError, "wrong revision"):
+            self.lab.verify_example_image("abc123")
+        self.assertNotIn("docker run", str(self.commands))
+
+    def test_published_image_must_serve_the_expected_page(self):
+        self.served_page = "Welcome to nginx!"
+        with self.assertRaisesRegex(RuntimeError, "unexpected page"):
+            self.lab.deploy(yes=True)
+        commands = [cmd[-1] for cmd in self.commands if cmd[0] == "ssh"]
+        self.assertIn(
+            "docker pull git.lab.test/lab-admin/nginx-example:abc123", commands
+        )
+        self.assertTrue(
+            any("docker run --rm" in cmd and self.image_ref in cmd for cmd in commands)
+        )
 
     def test_waits_for_crow_even_if_another_check_passes(self):
         responses = [

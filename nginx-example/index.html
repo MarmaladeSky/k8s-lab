@@ -233,6 +233,8 @@
         'The agent connects to the Crow server over authenticated gRPC on 127.0.0.1:9000 to pick up work and return results.', 'Jobs', 183, 216);
       edge('agent', 'docker', 'mint', 'M150 337V421',
         'The agent requests containers through the VM’s Docker socket. Pipeline steps receive the public CA bundle.', 'Run', 181, 383);
+      edge('agent', 'registry', 'mint', 'M254 297H349',
+        'Crow builds nginx-example with Kaniko and scans the image with Trivy. On pushes to master, the publisher uploads that same image tagged with the full commit SHA.', 'Publish', 303, 285);
       edge('git', 'registry', 'mint', 'M456 170V254',
         'Forgejo provides the registry under the same hostname and account permissions as its Git service.', 'Hosts', 493, 216);
       edge('docker', 'zot', 'mint', 'M254 464H349',

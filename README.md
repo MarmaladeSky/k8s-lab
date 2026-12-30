@@ -70,11 +70,15 @@ The Forgejo VM (4 vCPUs, 6 GiB RAM) also runs Crow and one Docker agent.
 Forgejo as `lab-admin`. Only enable trusted repositories on this shared VM.
 The agent runs one workflow at a time.
 
-Deployment creates `lab-admin/nginx-example` from [nginx-example/](nginx-example/)
-and waits for the first CI result. On every push, [Crow](nginx-example/.crow.yml)
-validates the HTML, checks the Nginx configuration and compares the HTTP response
-with `index.html`. Check the commit status in Forgejo. The Kubernetes deployment
-still uses the public Nginx image.
+Deployment creates `lab-admin/nginx-example` from [nginx-example/](nginx-example/).
+On pushes and pull requests, [Crow](nginx-example/.crow.yml) checks the HTML and
+Nginx response, builds the image with Kaniko and scans it with Trivy. Findings
+are informational. Scan errors fail the workflow.
+
+Only pushes to `master` publish the scanned image to
+`git.lab.test/lab-admin/nginx-example:<full-commit-sha>`. Crow logs the digest.
+During setup, the deployer pulls the first image on `lab-git` and checks that
+it serves `index.html`. Kubernetes still uses the public Nginx image.
 
 ## Argo CD
 

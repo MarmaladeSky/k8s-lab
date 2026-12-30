@@ -581,8 +581,38 @@ def enable_crow_repository(repo_id):
             f"{CI_URL}/api/v1/repos?forge_remote_id={repo_id}",
             input=f"X-CSRF-TOKEN: {csrf.group(1)}\n",
         )
-        if not json.loads(result).get("active"):
+        repo = json.loads(result)
+        if not repo.get("active"):
             raise RuntimeError("Crow did not enable nginx-example")
+        configure_example_publisher(session, csrf.group(1), repo["id"])
+
+
+def configure_example_publisher(session, csrf, repo_id):
+    print("Granting the nginx-example publisher access to Forgejo Packages")
+    result = forgejo_post(
+        f"/api/v1/users/{FORGEJO_ADMIN}/tokens",
+        {"name": "crow-nginx-example", "scopes": ["write:package"]},
+    )
+    token = json.loads(result).get("sha1")
+    if not token:
+        raise RuntimeError("Forgejo did not return a package token")
+
+    secret = {
+        "name": "forgejo_package_token",
+        "value": token,
+        "events": ["push"],
+        "images": ["localhost/nginx-publisher:1"],
+    }
+    output(
+        *session,
+        "--config",
+        "-",
+        f"{CI_URL}/api/v1/repos/{repo_id}/secrets",
+        input=(
+            f'header = "X-CSRF-TOKEN: {csrf}"\n'
+            f"json = {json.dumps(json.dumps(secret))}\n"
+        ),
+    )
 
 
 def setup_nginx_example():
@@ -605,7 +635,9 @@ def setup_nginx_example():
         f"{EXAMPLE_API}/contents",
         {"branch": "master", "message": "Serve the lab map with Nginx", "files": files},
     )
-    wait_for_example_ci(json.loads(result)["commit"]["sha"])
+    commit = json.loads(result)["commit"]["sha"]
+    wait_for_example_ci(commit)
+    verify_example_image(commit)
 
 
 def wait_for_example_ci(commit):
@@ -625,6 +657,34 @@ def wait_for_example_ci(commit):
                 )
         time.sleep(5)
     raise RuntimeError(f"Timed out waiting for nginx-example CI. Check {CI_URL}")
+
+
+def verify_example_image(commit):
+    print("Checking the published nginx-example image on lab-git")
+    host = f"root@{GIT_IP}"
+    image = f"{GIT_NAME}/{FORGEJO_ADMIN}/nginx-example"
+    tag = shlex.quote(f"{image}:{commit}")
+    run(*SSH, host, f"docker pull {tag}")
+    metadata = json.loads(output(*SSH, host, f"docker image inspect {tag}"))[0]
+    labels = metadata["Config"].get("Labels") or {}
+    if labels.get("org.opencontainers.image.revision") != commit:
+        raise RuntimeError("Published nginx-example image has the wrong revision")
+    expected = re.compile(re.escape(image) + r"@sha256:[0-9a-f]{64}")
+    digests = metadata.get("RepoDigests") or []
+    ref = next((item for item in digests if expected.fullmatch(item)), None)
+    if not ref:
+        raise RuntimeError("Missing nginx-example registry digest")
+
+    response = run(
+        *SSH,
+        host,
+        f"docker run --rm --network none --entrypoint sh {ref}"
+        " -ec 'nginx -t && nginx && curl -fsS --retry 5 --retry-connrefused http://127.0.0.1/'",
+        stdout=subprocess.PIPE,
+    )
+    if response.stdout != (EXAMPLE / "index.html").read_text():
+        raise RuntimeError("Published nginx-example image served an unexpected page")
+    print(f"Verified {ref}")
 
 
 # Talos and Kubernetes
