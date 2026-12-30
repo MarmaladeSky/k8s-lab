@@ -14,7 +14,8 @@ Talos VMs on a single KVM host. Each zone has one control plane and two workers.
 The host provides NAT on `lab-wan` through `192.168.200.1`. The router provides
 DHCP, DNS, NTP and outbound NAT for management and the three Kubernetes zones.
 It routes traffic between zones and lets them reach management only at Forgejo on
-port `443`. HAProxy serves the Kubernetes API on port `6443`.
+port `443` and the image cache on port `5000`. HAProxy serves the Kubernetes API on
+port `6443`.
 
 Chrony serves the router's clock without external time servers. DHCP option 42
 advertises the router's address on each subnet. Existing guests pick it up at
@@ -53,6 +54,13 @@ Use the lab key for Git over SSH.
 export GIT_SSH_COMMAND="ssh -i $PWD/.secrets/k8s-lab -o IdentitiesOnly=yes -o UserKnownHostsFile=$PWD/.secrets/known_hosts"
 git clone forgejo@192.168.100.10:lab-admin/example.git
 ```
+
+### Image cache
+
+Zot runs on the same VM and caches images from `docker.io`, `ghcr.io`, `quay.io` and
+`registry.k8s.io` for the Kubernetes nodes. If it is down, nodes pull from the
+internet. The cache lives in `.cache/images.img` and survives `destroy`. To clear it,
+delete the file after `destroy`.
 
 ## Prerequisites
 
@@ -108,7 +116,8 @@ python3 deploy.py destroy
 
 Terraform removes the resources in its local state. If libvirt still reports
 lab resources, the script stops and keeps the files for recovery. Otherwise
-it removes generated files and preserves the root CA and SSH keys you supplied.
+it removes generated files and preserves the root CA, image cache and SSH keys you
+supplied.
 You can rerun `destroy` after fixing a failure. Both modes accept `--yes` to skip confirmation.
 
 ## Manual deployment
@@ -120,7 +129,8 @@ Use these steps in Bash as an alternative to `python3 deploy.py deploy`.
 Generate the lab key and root CA once. If you already have them, reuse them.
 
 ```bash
-mkdir -p .secrets infrastructure/terraform/images
+mkdir -p .cache .secrets infrastructure/terraform/images
+truncate -s 20G .cache/images.img
 chmod 700 .secrets
 ssh-keygen -t ed25519 -f .secrets/k8s-lab -C k8s-lab
 mv .secrets/k8s-lab.pub infrastructure/router/admin.pub
@@ -241,6 +251,7 @@ Generate the credentials once and keep `.secrets/` private.
 talosctl gen config k8s-lab https://192.168.200.2:6443 \
   --output .secrets --install-disk /dev/vda \
   --config-patch @cluster/talos/patches/network.yaml \
+  --config-patch @cluster/talos/patches/registries.yaml \
   --config-patch "$(jq -Rsc -f cluster/talos/patches/trusted-roots.jq .secrets/root-ca.crt)" \
   --config-patch-control-plane @cluster/talos/patches/kube-proxy.yaml \
   --config-patch-control-plane 'machine: {certSANs: [127.168.101.10]}' \

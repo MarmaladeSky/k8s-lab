@@ -1,3 +1,4 @@
+/.cache/
 /.secrets/
 /.storage/
 __pycache__/

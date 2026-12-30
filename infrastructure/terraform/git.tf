@@ -40,7 +40,7 @@ resource "libvirt_domain" "git" {
   name        = "lab-git"
   type        = "kvm"
   vcpu        = 1
-  memory      = 512
+  memory      = 1024
   memory_unit = "MiB"
   running     = true
 
@@ -74,17 +74,25 @@ resource "libvirt_domain" "git" {
       target = { type = "serial", port = 0 }
     }]
 
-    disks = [{
-      driver = { name = "qemu", type = "qcow2" }
+    disks = [
+      {
+        driver = { name = "qemu", type = "qcow2" }
 
-      source = {
-        volume = {
-          pool   = libvirt_volume.git.pool
-          volume = libvirt_volume.git.name
+        source = {
+          volume = {
+            pool   = libvirt_volume.git.pool
+            volume = libvirt_volume.git.name
+          }
         }
-      }
 
-      target = { dev = "vda", bus = "virtio" }
-    }]
+        target = { dev = "vda", bus = "virtio" }
+      },
+      {
+        # Image cache. Terraform does not own this file, so it survives destroy.
+        driver = { name = "qemu", type = "raw" }
+        source = { file = { file = abspath("${path.module}/../../.cache/images.img") } }
+        target = { dev = "vdb", bus = "virtio" }
+      }
+    ]
   }
 }

@@ -124,8 +124,8 @@ effects of concurrent builds, indexing and backups.
 
 The KVM host connects directly to `lab-mgmt` through `br-lab-mgmt` at
 `192.168.100.2/24`. Use host and guest firewalls to control this traffic.
-The router at `192.168.100.1` lets the Kubernetes zones reach only Forgejo on
-management. Open other paths as services need them.
+The router at `192.168.100.1` lets the Kubernetes zones reach only Forgejo and
+the image cache on management. Open other paths as services need them.
 
 The router serves `lab.test` at `192.168.100.1`. Leave the host resolver
 unchanged. Distribute the internal CA certificate to the

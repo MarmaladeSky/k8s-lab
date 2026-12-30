@@ -144,6 +144,7 @@ class DeploymentTests(unittest.TestCase):
             "initialize_terraform",
             "export_router_inventory",
             "build_images",
+            "create_cache_disk",
             "provision_vms",
             "export_topology",
             "wait_for_router",
@@ -194,6 +195,17 @@ class DeploymentTests(unittest.TestCase):
         self.assertFalse(any(password in str(arg) for cmd in self.commands for arg in cmd))
         self.assertIn(f"key {lab.GIT_NAME}\ncertificate {lab.GIT_NAME}\n", self.inputs)
         self.assertIn(password + "\n", self.inputs)
+
+    def test_image_cache_survives_redeploy(self):
+        lab = self.lab
+        lab.deploy(yes=True)
+        self.assertEqual(lab.CACHE_DISK.stat().st_size, 20 * 1024**3)
+        with lab.CACHE_DISK.open("r+") as disk:
+            disk.write("cached")
+        lab.destroy(yes=True)
+        lab.deploy(yes=True)
+        with lab.CACHE_DISK.open() as disk:
+            self.assertEqual(disk.read(6), "cached")
 
     def test_talos_nodes_trust_root_ca(self):
         self.lab.deploy(yes=True)

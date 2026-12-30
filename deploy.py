@@ -21,6 +21,7 @@ ROUTER = ROOT / "infrastructure/router"
 GIT = ROOT / "infrastructure/git"
 IMAGES = TF / "images"
 TALOS = ROOT / "cluster/talos"
+CACHE_DISK = ROOT / ".cache/images.img"
 SECRETS = ROOT / ".secrets"
 KEY = SECRETS / "k8s-lab"
 PUBLIC_KEY = ROUTER / "admin.pub"
@@ -75,6 +76,7 @@ def deploy(yes):
     initialize_terraform()
     export_router_inventory()
     build_images()
+    create_cache_disk()
     provision_vms(yes)
     topology = export_topology()
     wait_for_router()
@@ -94,7 +96,7 @@ def deploy(yes):
 def destroy(yes):
     print(
         "Destroying this lab deletes all lab VMs, disks (including PostgreSQL), "
-        "networks and generated credentials. The root CA is kept."
+        "networks and generated credentials. The root CA and image cache are kept."
     )
     if not yes and input("Type destroy to continue: ") != "destroy":
         raise SystemExit("Cancelled.")
@@ -271,6 +273,15 @@ def build_images():
         )
 
 
+def create_cache_disk():
+    if CACHE_DISK.exists():
+        return
+    print("Creating the image cache disk")
+    CACHE_DISK.parent.mkdir(exist_ok=True)
+    CACHE_DISK.touch()
+    os.truncate(CACHE_DISK, 20 * 1024**3)
+
+
 def provision_vms(yes):
     print("Provisioning libvirt networks, disks and VMs")
     APPLY_STARTED.touch()
@@ -424,6 +435,8 @@ def generate_talos_config(topology):
         "/dev/vda",
         "--config-patch",
         "@cluster/talos/patches/network.yaml",
+        "--config-patch",
+        "@cluster/talos/patches/registries.yaml",
         "--config-patch",
         trusted_roots,
         "--config-patch-control-plane",

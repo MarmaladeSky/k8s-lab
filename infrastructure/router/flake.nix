@@ -102,10 +102,10 @@
               allowedUDPPorts = [ 53 67 123 ];
             });
 
-            # NAT allows outbound traffic. Kubernetes zones route to each other and to Forgejo.
+            # NAT allows outbound traffic. Kubernetes zones route to each other, Forgejo and the image cache.
             extraForwardRules = ''
               iifname "lan-*" oifname "lan-*" accept
-              iifname "lan-*" oifname "mgmt" ip daddr 192.168.100.10 tcp dport 443 accept
+              iifname "lan-*" oifname "mgmt" ip daddr 192.168.100.10 tcp dport { 443, 5000 } accept
             '';
           };
 
