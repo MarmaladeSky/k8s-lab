@@ -1,0 +1,609 @@
+#!/usr/bin/env python3
+"""Create or remove the local KVM lab. Run from any working directory."""
+
+import argparse
+import fcntl
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from contextlib import contextmanager
+from ipaddress import ip_network
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+TF = ROOT / "infrastructure/terraform"
+ROUTER = ROOT / "infrastructure/router"
+IMAGE = TF / "images/router"
+TALOS = ROOT / "cluster/talos"
+SECRETS = ROOT / ".secrets"
+KEY = SECRETS / "k8s-lab"
+PUBLIC_KEY = ROUTER / "admin.pub"
+GENERATED_KEY = SECRETS / ".generated-key"
+APPLY_STARTED = SECRETS / ".apply-started"
+KUBECONFIG = SECRETS / "kubeconfig"
+STATE = TF / "terraform.tfstate"
+BACKUP = TF / "terraform.tfstate.backup"
+
+ROUTER_IP = "192.168.200.2"
+CONTROL_PLANES = ("cp-1", "cp-2", "cp-3")
+WORKERS = ("worker-1", "worker-2", "worker-3", "worker-4", "worker-5", "worker-6")
+NODES = CONTROL_PLANES + WORKERS
+SUBNETS = (
+    "192.168.200.0/24",
+    "192.168.101.0/24",
+    "192.168.102.0/24",
+    "192.168.103.0/24",
+)
+VIRSH = ("virsh", "--connect", "qemu:///system")
+TERRAFORM = ("terraform", f"-chdir={TF}")
+KUBECTL = ("kubectl", "--kubeconfig", KUBECONFIG)
+SSH = (
+    "ssh",
+    "-F",
+    "/dev/null",
+    "-i",
+    KEY,
+    "-oIdentitiesOnly=yes",
+    "-oBatchMode=yes",
+    "-oConnectTimeout=5",
+    "-oServerAliveInterval=10",
+    "-oStrictHostKeyChecking=accept-new",
+    f"-oUserKnownHostsFile={SECRETS / 'known_hosts'}",
+)
+
+
+def deploy(yes):
+    check_prerequisites()
+    prepare_ssh_key()
+    initialize_terraform()
+    export_router_inventory()
+    build_router()
+    provision_vms(yes)
+    topology = export_topology()
+    wait_for_router()
+    generate_talos_config(topology)
+    with ssh_tunnel(topology):
+        install_talos(topology)
+        bootstrap_kubernetes(topology)
+    install_cilium()
+    install_openebs()
+    install_cloudnative_pg()
+    deploy_postgres()
+    print(f"Lab ready. Connect with kubectl --kubeconfig {KUBECONFIG} get nodes")
+
+
+def destroy(yes):
+    print(
+        "Destroying this lab deletes all lab VMs, disks (including PostgreSQL), "
+        "networks and generated credentials."
+    )
+    if not yes and input("Type destroy to continue: ") != "destroy":
+        raise SystemExit("Cancelled.")
+    destroy_infrastructure()
+    clean_local_files()
+    print("Lab removed.")
+
+
+# Command helpers
+
+
+def run(*args, **options):
+    return subprocess.run(args, check=True, text=True, **options)
+
+
+def output(*args, **options):
+    return run(*args, stdout=subprocess.PIPE, **options).stdout.strip()
+
+
+def wait_for(description, *command):
+    """Retry readiness probes only. Never repeat a destructive operation."""
+    print(f"Waiting for {description}")
+    deadline = time.monotonic() + 600
+    while time.monotonic() < deadline:
+        try:
+            return output(*command, timeout=15, stderr=subprocess.PIPE)
+        except subprocess.CalledProcessError as error:
+            reason = error.stderr.strip()
+        except subprocess.TimeoutExpired:
+            reason = "probe timed out"
+        time.sleep(5)
+    raise RuntimeError(f"Timed out waiting for {description}: {reason}")
+
+
+def require_tools(*tools):
+    missing = [tool for tool in tools if not shutil.which(tool)]
+    if missing:
+        raise RuntimeError("Missing tools on PATH: " + ", ".join(missing))
+
+
+# Host and libvirt
+
+
+def check_no_libvirt_resources():
+    """Check persistent and inactive objects too. Never delete by name alone."""
+    require_tools("virsh")
+    expected = {
+        "list": {"lab-router", *NODES},
+        "net-list": {"lab-wan", "az-a", "az-b", "az-c"},
+        "pool-list": {"k8s-lab"},
+    }
+    for command, names in expected.items():
+        existing = output(*VIRSH, command, "--all", "--name").splitlines()
+        conflicts = names.intersection(existing)
+        if conflicts:
+            raise RuntimeError(
+                "Lab resources still present in libvirt: "
+                + ", ".join(sorted(conflicts))
+            )
+
+
+def check_prerequisites():
+    print("Checking deployment tools, local state and libvirt")
+    require_tools(
+        "terraform",
+        "virsh",
+        "ip",
+        "nix",
+        "ssh",
+        "ssh-keygen",
+        "talosctl",
+        "jq",
+        "kubectl",
+        "helm",
+    )
+    existing = (
+        STATE,
+        BACKUP,
+        TF / "errored.tfstate",
+        GENERATED_KEY,
+        APPLY_STARTED,
+        KUBECONFIG,
+        SECRETS / "controlplane.yaml",
+        SECRETS / "worker.yaml",
+        SECRETS / "talosconfig",
+    )
+    if any(path.exists() for path in existing):
+        raise RuntimeError("Deploy requires a fresh lab. Existing lab state found.")
+    if not KEY.exists() and (PUBLIC_KEY.exists() or KEY.with_suffix(".pub").exists()):
+        raise RuntimeError(f"Found a public key but no matching private key at {KEY}")
+    check_no_libvirt_resources()
+    for route in json.loads(output("ip", "-j", "-4", "route")):
+        if route.get("dst", "default") == "default":
+            continue
+        for subnet in SUBNETS:
+            if ip_network(route["dst"]).overlaps(ip_network(subnet)):
+                raise RuntimeError(f"Lab subnet {subnet} overlaps route {route['dst']}")
+
+
+def prepare_ssh_key():
+    print("Preparing router SSH key")
+    SECRETS.mkdir(exist_ok=True, mode=0o700)
+    SECRETS.chmod(0o700)
+    # Record ownership before writing so an interrupted keygen can be cleaned up.
+    if not KEY.exists():
+        GENERATED_KEY.write_text("pair")
+        run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", KEY, "-C", "k8s-lab")
+        KEY.with_suffix(".pub").replace(PUBLIC_KEY)
+    elif not PUBLIC_KEY.exists():
+        public_key = output("ssh-keygen", "-y", "-f", KEY)
+        GENERATED_KEY.write_text("public")
+        PUBLIC_KEY.write_text(public_key + "\n")
+
+
+def initialize_terraform():
+    print("Initializing Terraform")
+    run(*TERRAFORM, "init", "-input=false", "-lockfile=readonly")
+
+
+def export_router_inventory():
+    print("Exporting DHCP reservations and control planes")
+    # Terraform console prints the JSON document as a quoted string.
+    quoted = output(
+        *TERRAFORM, "console", "-no-color", input="jsonencode(local.router_inventory)\n"
+    )
+    inventory = json.loads(json.loads(quoted))
+    hosts = inventory["dhcp_hosts"]
+    planes = inventory["control_planes"]
+    if len(hosts) != len(NODES) or set(planes) != set(CONTROL_PLANES):
+        raise RuntimeError("Expected nine reservations and three control planes")
+    (ROUTER / "dhcp-hosts.json").write_text(json.dumps(hosts, indent=2) + "\n")
+    (ROUTER / "control-planes.json").write_text(json.dumps(planes, indent=2) + "\n")
+
+
+def build_router():
+    print("Building the NixOS router")
+    IMAGE.parent.mkdir(exist_ok=True)
+    run(
+        "nix",
+        "build",
+        "path:./infrastructure/router#nixosConfigurations.router.config.system.build.images.qemu",
+        "--out-link",
+        IMAGE,
+    )
+
+
+def provision_vms(yes):
+    print("Provisioning libvirt networks, disks and VMs")
+    APPLY_STARTED.touch()
+    flags = ["-auto-approve", "-input=false"] if yes else []
+    run(*TERRAFORM, "apply", *flags)
+    running = output(*VIRSH, "list", "--state-running", "--name").splitlines()
+    missing = {"lab-router", *NODES}.difference(running)
+    if missing:
+        raise RuntimeError("VMs not running: " + ", ".join(sorted(missing)))
+
+
+def export_topology():
+    print("Exporting node topology")
+    topology = json.loads(output(*TERRAFORM, "output", "-json", "node_topology"))
+    if set(topology) != set(NODES):
+        raise RuntimeError("Unexpected nodes in Terraform output")
+    (TALOS / "topology.json").write_text(json.dumps(topology, indent=2) + "\n")
+    return topology
+
+
+def wait_for_router():
+    wait_for(
+        "router SSH, DHCP and HAProxy",
+        *SSH,
+        f"root@{ROUTER_IP}",
+        "systemctl is-active --quiet dnsmasq && systemctl is-active --quiet haproxy",
+    )
+
+
+# Talos and Kubernetes
+
+
+def loopback(ip):
+    """Give each node a distinct local address for port 50000."""
+    return "127." + ip.split(".", 1)[1]
+
+
+def generate_talos_config(topology):
+    print("Generating Talos credentials and machine configurations")
+    endpoint = loopback(topology["cp-1"]["ip"])
+    run(
+        "talosctl",
+        "gen",
+        "config",
+        "k8s-lab",
+        f"https://{ROUTER_IP}:6443",
+        "--output",
+        SECRETS,
+        "--install-disk",
+        "/dev/vda",
+        "--config-patch",
+        "@cluster/talos/patches/network.yaml",
+        "--config-patch-control-plane",
+        "@cluster/talos/patches/kube-proxy.yaml",
+        "--config-patch-control-plane",
+        f"machine: {{certSANs: [{endpoint}]}}",
+        "--config-patch-worker",
+        "@cluster/talos/patches/lvm.yaml",
+    )
+
+
+@contextmanager
+def ssh_tunnel(topology):
+    print("Forwarding Talos API ports through the router")
+    forwards = []
+    for node in topology.values():
+        ip = node["ip"]
+        forwards.extend(["-L", f"{loopback(ip)}:50000:{ip}:50000"])
+    # The router signals that every bind succeeded. Closing stdin ends the
+    # remote command, even if this process exits in the middle of an install.
+    command = [
+        *SSH,
+        "-o",
+        "ExitOnForwardFailure=yes",
+        "-T",
+        *forwards,
+        f"root@{ROUTER_IP}",
+        "echo ready && exec cat >/dev/null",
+    ]
+    with subprocess.Popen(
+        command, stdin=subprocess.PIPE, stdout=subprocess.PIPE
+    ) as tunnel:
+        if tunnel.stdout.readline() != b"ready\n":
+            raise RuntimeError("Cannot open the Talos SSH tunnel")
+        yield
+
+
+def install_talos(topology):
+    for name in NODES:
+        address = loopback(topology[name]["ip"])
+        size = wait_for(
+            f"{name} in maintenance mode",
+            "talosctl",
+            "get",
+            "disks",
+            "vda",
+            "--insecure",
+            "-n",
+            address,
+            "-o",
+            "jsonpath={.spec.size}",
+        )
+        if size != str(20 * 1024**3):
+            raise RuntimeError(f"{name}: unexpected /dev/vda size {size!r}")
+        role = "controlplane" if name in CONTROL_PLANES else "worker"
+        patch = output(
+            "jq",
+            "-ce",
+            "--arg",
+            "node",
+            name,
+            "-f",
+            TALOS / "patches/topology.jq",
+            TALOS / "topology.json",
+        )
+        run(
+            "talosctl",
+            "apply-config",
+            "--insecure",
+            "-n",
+            address,
+            "-f",
+            SECRETS / f"{role}.yaml",
+            "--config-patch",
+            patch,
+        )
+
+
+def bootstrap_blocker(first):
+    """Return why cp-1 needs more time, or None when it can bootstrap."""
+
+    def get(*resource):
+        command = ("talosctl", "-n", first, "get", *resource, "-o", "json")
+        result = output(*command, timeout=15, stderr=subprocess.PIPE)
+        return json.loads(result) if result else {}
+
+    # The authenticated API is already available before the installation reboot.
+    install = get("unattendedinstallstatus", "unattended-install").get("spec", {})
+    phase = install.get("phase", "pending")
+    if phase == "failed":
+        detail = install.get("error", "unknown error")
+        raise RuntimeError(f"Talos installation failed on cp-1: {detail}")
+    if phase != "installed":
+        return f"installation is {phase}"
+    if get("rebootrequest"):
+        return "reboot pending"
+
+    cri = get("services", "cri").get("spec", {})
+    if not cri.get("running"):
+        return "CRI is starting"
+    if not cri.get("healthy"):
+        return "CRI health check pending"
+    return None
+
+
+def bootstrap_etcd(first):
+    # Talos rejects these requests before making any changes to etcd.
+    retryable = (
+        "code = FailedPrecondition desc = bootstrap is not available yet",
+        "code = FailedPrecondition desc = time is not in sync yet",
+    )
+    command = ("talosctl", "-n", first, "bootstrap")
+    deadline = time.monotonic() + 600
+    reason = "Talos API unavailable"
+    while time.monotonic() < deadline:
+        try:
+            reason = bootstrap_blocker(first)
+        except subprocess.CalledProcessError as error:
+            reason = (error.stderr or str(error)).strip()
+        except subprocess.TimeoutExpired:
+            reason = "Talos status query timed out"
+
+        if reason is None:
+            print("Bootstrapping etcd on cp-1")
+            try:
+                run(*command, timeout=30, stderr=subprocess.PIPE)
+                return
+            except subprocess.TimeoutExpired as error:
+                raise RuntimeError(
+                    "Bootstrap timed out on cp-1. Check etcd membership before retrying."
+                ) from error
+            except subprocess.CalledProcessError as error:
+                reason = (error.stderr or str(error)).strip()
+                if not reason.endswith(retryable):
+                    raise RuntimeError(f"Bootstrap failed on cp-1: {reason}") from error
+
+        print(f"Waiting to bootstrap cp-1: {reason}")
+        time.sleep(5)
+    raise RuntimeError(f"Timed out waiting to bootstrap cp-1: {reason}")
+
+
+def bootstrap_kubernetes(topology):
+    first = topology["cp-1"]["ip"]
+    run("talosctl", "config", "endpoint", loopback(first))
+    bootstrap_etcd(first)
+    config = wait_for(
+        "kubeconfig", "talosctl", "-n", first, "kubeconfig", "-", "--merge=false"
+    )
+    KUBECONFIG.write_text(config + "\n")
+    wait_for("Kubernetes API", *KUBECTL, "get", "--raw=/readyz")
+
+
+# Platform
+
+
+def helm_install(release, chart, repo, namespace, values, *flags):
+    print(f"Installing {chart}")
+    run(
+        "helm",
+        "upgrade",
+        "--install",
+        release,
+        chart,
+        "--repo",
+        repo,
+        "--kubeconfig",
+        KUBECONFIG,
+        "-n",
+        namespace,
+        "-f",
+        values,
+        "--wait",
+        "--timeout",
+        "10m",
+        *flags,
+    )
+
+
+def install_cilium():
+    helm_install(
+        "cilium",
+        "cilium",
+        "https://helm.cilium.io/",
+        "kube-system",
+        "platform/cilium/values.yaml",
+    )
+    run(
+        *KUBECTL,
+        "wait",
+        "--for=create",
+        "--for=condition=Ready",
+        "--timeout=10m",
+        *(f"node/{name}" for name in NODES),
+    )
+    run(*KUBECTL, "get", "nodes", "-L", "topology.kubernetes.io/zone")
+
+
+def install_openebs():
+    run(*KUBECTL, "apply", "-f", "platform/openebs/namespace.yaml")
+    helm_install(
+        "lvm-localpv",
+        "lvm-localpv",
+        "https://openebs.github.io/lvm-localpv/",
+        "openebs",
+        "platform/openebs/values.yaml",
+        "--version",
+        "1.10.1",
+    )
+    run(*KUBECTL, "apply", "-f", "platform/openebs/storageclass.yaml")
+
+
+def install_cloudnative_pg():
+    helm_install(
+        "cnpg",
+        "cloudnative-pg",
+        "https://cloudnative-pg.github.io/charts/",
+        "cnpg-system",
+        "platform/cloudnative-pg/values.yaml",
+        "--version",
+        "0.30.0",
+        "--create-namespace",
+    )
+
+
+def deploy_postgres():
+    print("Creating pg-blue and waiting for all three instances")
+    run(*KUBECTL, "apply", "-f", "platform/postgres/namespace.yaml")
+    run(*KUBECTL, "apply", "-f", "platform/postgres/cluster.yaml")
+    run(
+        *KUBECTL,
+        "-n",
+        "postgres",
+        "wait",
+        "cluster.postgresql.cnpg.io/pg-blue",
+        "--for=condition=Ready",
+        "--for=jsonpath={.status.readyInstances}=3",
+        "--timeout=10m",
+    )
+    run(*KUBECTL, "-n", "postgres", "get", "pods,pvc", "-o", "wide")
+
+
+# Teardown
+
+
+def destroy_infrastructure():
+    if (TF / "errored.tfstate").exists():
+        raise RuntimeError(
+            "Recover errored.tfstate with Terraform before destroying the lab."
+        )
+    if STATE.exists():
+        require_tools("terraform", "virsh")
+        if not (TF / ".terraform/providers").is_dir():
+            initialize_terraform()
+        print("Removing Terraform-managed resources")
+        run(*TERRAFORM, "destroy", "-auto-approve", "-input=false")
+    # A failed apply can leave libvirt objects even if state was never saved.
+    # Failures before apply need only local file cleanup.
+    if any(
+        path.exists()
+        for path in (STATE, BACKUP, APPLY_STARTED, KUBECONFIG, TALOS / "topology.json")
+    ):
+        check_no_libvirt_resources()
+
+
+def clean_local_files():
+    print("Removing generated lab files")
+    for name in (
+        "inventory.tfplan",
+        "dhcp-hosts.json",
+        "control-planes.json",
+        "controlplane.yaml",
+        "worker.yaml",
+        "talosconfig",
+        "kubeconfig",
+        "known_hosts",
+        "known_hosts.old",
+    ):
+        (SECRETS / name).unlink(missing_ok=True)
+    if GENERATED_KEY.exists():
+        if GENERATED_KEY.read_text() == "pair":
+            KEY.unlink(missing_ok=True)
+            KEY.with_suffix(".pub").unlink(missing_ok=True)
+        PUBLIC_KEY.unlink(missing_ok=True)
+        GENERATED_KEY.unlink()
+    for name in ("dhcp-hosts.json", "control-planes.json"):
+        (ROUTER / name).unlink(missing_ok=True)
+    (TALOS / "topology.json").unlink(missing_ok=True)
+    if IMAGE.is_symlink():
+        IMAGE.unlink()
+    if (TF / ".terraform").exists():
+        shutil.rmtree(TF / ".terraform")
+    for path in (STATE, BACKUP, APPLY_STARTED):
+        path.unlink(missing_ok=True)
+    for directory in (IMAGE.parent, SECRETS):
+        if directory.is_dir() and not any(directory.iterdir()):
+            directory.rmdir()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("mode", choices=("deploy", "destroy"))
+    parser.add_argument("--yes", action="store_true", help="skip confirmation")
+    args = parser.parse_args()
+    sys.stdout.reconfigure(line_buffering=True)
+    os.chdir(ROOT)
+    os.umask(0o077)
+    os.environ["TALOSCONFIG"] = str(SECRETS / "talosconfig")
+    try:
+        if SECRETS.is_symlink():
+            raise RuntimeError("Use a local .secrets directory instead of a symlink.")
+        if os.getenv("TF_WORKSPACE", "default") != "default" or os.getenv(
+            "TF_DATA_DIR"
+        ):
+            raise RuntimeError(
+                "Use the default Terraform workspace and data directory."
+            )
+        os.environ["TF_WORKSPACE"] = "default"
+        # Keep deploy and destroy mutually exclusive across the whole sequence.
+        with Path(__file__).open() as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if args.mode == "deploy":
+                deploy(args.yes)
+            else:
+                destroy(args.yes)
+    except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as error:
+        sys.exit(f"{args.mode} failed: {error}")
+    except (KeyboardInterrupt, EOFError):
+        sys.exit("Cancelled.")
+
+
+if __name__ == "__main__":
+    main()

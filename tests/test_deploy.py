@@ -1,0 +1,315 @@
+"""Exercise deploy.py in disposable directories. All external commands are fakes."""
+
+import importlib.util
+import json
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import call, patch
+
+
+class DeploymentTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name)
+        script = root / "deploy.py"
+        shutil.copyfile(Path(__file__).resolve().parents[1] / "deploy.py", script)
+        spec = importlib.util.spec_from_file_location("deploy", script)
+        self.lab = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.lab)
+        for directory in (self.lab.TF, self.lab.ROUTER, self.lab.TALOS):
+            directory.mkdir(parents=True)
+
+        self.commands = []
+        self.missing = set()
+        self.domains = []
+        self.fail_apply = False
+        self.disk_size = 20 * 1024**3
+        self.install = {"phase": "installed"}
+        self.reboot_pending = False
+        self.cri = {"running": True, "healthy": True}
+        self.bootstrap_errors = []
+        self.enterContext(patch("builtins.print"))
+        self.enterContext(patch("shutil.which", side_effect=lambda tool: tool not in self.missing))
+        self.enterContext(patch("subprocess.run", side_effect=self.command))
+        self.ssh = self.enterContext(patch("subprocess.Popen"))
+        self.ssh.return_value.__enter__.return_value.stdout.readline.return_value = b"ready\n"
+
+    def command(self, args, **kwargs):
+        lab = self.lab
+        self.commands.append(args)
+        result = ""
+        if args[0] == "virsh" and "list" in args:
+            result = "\n".join(self.domains)
+        elif args[0] == "ip":
+            result = '[{"dst": "default"}]'
+        elif args[0] == "ssh-keygen":
+            if "-y" in args:
+                result = "derived public key"
+            else:
+                lab.KEY.touch()
+                lab.KEY.with_suffix(".pub").touch()
+        elif args[0] == "terraform":
+            if args[2] == "init":
+                (lab.TF / ".terraform/providers").mkdir(parents=True)
+            elif args[2] == "console":
+                inventory = {
+                    "dhcp_hosts": list(lab.NODES),
+                    "control_planes": dict.fromkeys(lab.NODES[:3]),
+                }
+                result = json.dumps(json.dumps(inventory))
+            elif args[2] == "apply":
+                lab.STATE.touch()
+                if self.fail_apply:
+                    self.domains = ["lab-router"]
+                    raise subprocess.CalledProcessError(1, args)
+                self.domains = ["lab-router", *lab.NODES]
+            elif args[2] == "output":
+                result = json.dumps(
+                    {node: {"ip": f"192.168.101.{i}"} for i, node in enumerate(lab.NODES, 10)}
+                )
+            elif args[2] == "destroy":
+                self.domains.clear()
+                lab.BACKUP.touch()
+        elif args[0] == "nix":
+            lab.IMAGE.symlink_to("/nonexistent-test-nix-output")
+        elif args[:2] == ("talosctl", "gen"):
+            for name in ("talosconfig", "controlplane.yaml", "worker.yaml"):
+                (lab.SECRETS / name).touch()
+        elif args[:3] == ("talosctl", "get", "disks"):
+            result = str(self.disk_size)
+        elif args[:2] == ("talosctl", "-n") and args[3] == "get":
+            resource = args[4:-2]
+            if resource == ("unattendedinstallstatus", "unattended-install"):
+                result = json.dumps({"spec": self.install})
+            elif resource == ("rebootrequest",):
+                result = '{"spec": {}}' if self.reboot_pending else ""
+            elif resource == ("services", "cri"):
+                result = json.dumps({"spec": self.cri})
+            else:
+                self.fail(f"Unexpected Talos resource: {resource}")
+        elif args[0] == "talosctl" and "bootstrap" in args and self.bootstrap_errors:
+            raise self.bootstrap_errors.pop(0)
+        elif args[0] == "talosctl" and "kubeconfig" in args:
+            result = "test-kubeconfig"
+        return subprocess.CompletedProcess(args, 0, stdout=result)
+
+    def test_deploy_then_destroy_twice(self):
+        lab = self.lab
+        lab.deploy(yes=True)
+        self.assertEqual(
+            [cmd[3] for cmd in self.commands if cmd[0] == "helm"], ["cilium", "lvm-localpv", "cnpg"]
+        )
+        self.assertEqual(sum("apply-config" in cmd for cmd in self.commands), 9)
+        self.assertEqual(
+            [cmd for cmd in self.commands if "bootstrap" in cmd],
+            [("talosctl", "-n", "192.168.101.10", "bootstrap")],
+        )
+        self.assertTrue(
+            all(lab.KUBECONFIG in cmd for cmd in self.commands if cmd[0] in ("kubectl", "helm"))
+        )
+        self.assertTrue(any("cluster.postgresql.cnpg.io/pg-blue" in cmd for cmd in self.commands))
+        self.assertEqual(self.ssh.call_args.args[0].count("-L"), 9)
+        self.ssh.return_value.__exit__.assert_called_once()
+        self.missing.update({"nix", "talosctl", "kubectl", "helm"})
+        lab.destroy(yes=True)
+        lab.destroy(yes=True)
+        self.assertEqual(sum("destroy" in cmd for cmd in self.commands), 1)
+        self.assertFalse(lab.SECRETS.exists())
+        self.assertEqual(list(lab.TF.iterdir()), [])
+
+    def test_destroy_after_each_interrupted_step(self):
+        lab = self.lab
+        for step in (
+            "check_prerequisites",
+            "prepare_ssh_key",
+            "initialize_terraform",
+            "export_router_inventory",
+            "build_router",
+            "provision_vms",
+            "export_topology",
+            "wait_for_router",
+            "generate_talos_config",
+            "install_talos",
+            "bootstrap_kubernetes",
+            "install_cilium",
+            "install_openebs",
+            "install_cloudnative_pg",
+            "deploy_postgres",
+        ):
+            with self.subTest(step=step):
+                original = getattr(lab, step)
+
+                def interrupt(*args, original=original):
+                    original(*args)
+                    raise KeyboardInterrupt
+
+                with (
+                    patch.object(lab, step, side_effect=interrupt),
+                    self.assertRaises(KeyboardInterrupt),
+                ):
+                    lab.deploy(yes=True)
+                lab.destroy(yes=True)
+                self.assertFalse(lab.SECRETS.exists())
+                for directory in (lab.TF, lab.ROUTER, lab.TALOS):
+                    self.assertEqual(list(directory.iterdir()), [])
+
+    def test_missing_tools_fail_before_writes(self):
+        self.missing.update({"virsh", "helm", "jq"})
+        with self.assertRaisesRegex(RuntimeError, "virsh, jq, helm"):
+            self.lab.deploy(yes=True)
+        self.lab.destroy(yes=True)
+        self.assertFalse(self.commands)
+
+    def test_existing_vm_stops_deploy(self):
+        self.domains.append("worker-1")
+        with self.assertRaisesRegex(RuntimeError, "worker-1"):
+            self.lab.deploy(yes=True)
+        self.assertFalse(self.lab.SECRETS.exists())
+
+    def test_destroy_after_partial_terraform_apply(self):
+        lab = self.lab
+        self.fail_apply = True
+        with self.assertRaises(subprocess.CalledProcessError):
+            lab.deploy(yes=True)
+        self.assertEqual(self.domains, ["lab-router"])
+        lab.destroy(yes=True)
+        self.assertFalse(self.domains)
+        self.assertFalse(lab.STATE.exists())
+        self.assertFalse(lab.SECRETS.exists())
+
+    def test_tunnel_failure_stops_before_install(self):
+        self.ssh.return_value.__enter__.return_value.stdout.readline.return_value = b""
+        with self.assertRaisesRegex(RuntimeError, "tunnel"):
+            self.lab.deploy(yes=True)
+        self.ssh.return_value.__exit__.assert_called_once()
+        self.assertFalse(any("apply-config" in cmd for cmd in self.commands))
+        self.lab.destroy(yes=True)
+        self.assertFalse(self.lab.SECRETS.exists())
+
+    def test_wrong_disk_closes_tunnel_without_installing(self):
+        self.disk_size = 50 * 1024**3
+        with self.assertRaisesRegex(RuntimeError, "/dev/vda"):
+            self.lab.deploy(yes=True)
+        self.ssh.return_value.__exit__.assert_called_once()
+        self.assertFalse(any("apply-config" in cmd for cmd in self.commands))
+
+    def test_bootstrap_waits_for_install_reboot_and_healthy_cri(self):
+        self.install["phase"] = "installing"
+
+        def next_stage():
+            self.install["phase"] = "waiting-for-reboot"
+            yield
+            self.install["phase"] = "installed"
+            self.reboot_pending = True
+            yield
+            self.reboot_pending = False
+            self.cri["running"] = False
+            yield
+            self.cri.update(running=True, healthy=False)
+            yield
+            self.cri["healthy"] = True
+            yield
+
+        with patch("time.sleep", side_effect=next_stage()) as sleep:
+            self.lab.bootstrap_etcd("192.168.101.10")
+        self.assertEqual(sleep.call_count, 5)
+        self.assertEqual([cmd[3] for cmd in self.commands if cmd[3] == "bootstrap"], ["bootstrap"])
+        self.assertEqual(self.commands[-1], ("talosctl", "-n", "192.168.101.10", "bootstrap"))
+
+    def test_failed_install_stops_before_bootstrap(self):
+        self.install.update(phase="failed", error="install disk missing")
+        with self.assertRaisesRegex(RuntimeError, "install disk missing"):
+            self.lab.deploy(yes=True)
+        self.assertFalse(any("bootstrap" in cmd for cmd in self.commands))
+        self.ssh.return_value.__exit__.assert_called_once()
+
+    def test_bootstrap_retries_only_until_accepted(self):
+        for reason in ("bootstrap is not available yet", "time is not in sync yet"):
+            message = f"error executing bootstrap: rpc error: code = FailedPrecondition desc = {reason}\n"
+            self.bootstrap_errors.append(subprocess.CalledProcessError(1, "talosctl", stderr=message))
+        with patch("time.sleep") as sleep:
+            self.lab.deploy(yes=True)
+        self.assertEqual(sleep.call_count, 2)
+        self.assertEqual(
+            [cmd for cmd in self.commands if "bootstrap" in cmd],
+            [("talosctl", "-n", "192.168.101.10", "bootstrap")] * 3,
+        )
+        self.assertEqual(self.lab.KUBECONFIG.read_text().strip(), "test-kubeconfig")
+
+    def test_bootstrap_never_retries_other_errors_or_ambiguous_timeouts(self):
+        for error, message in (
+            (subprocess.CalledProcessError(1, "talosctl", stderr="code = AlreadyExists"), "AlreadyExists"),
+            (subprocess.CalledProcessError(1, "talosctl", stderr="code = FailedPrecondition desc = wrong role"), "wrong role"),
+            (subprocess.TimeoutExpired("talosctl", 30), "timed out"),
+        ):
+            with self.subTest(error=message):
+                self.commands.clear()
+                self.bootstrap_errors = [error]
+                with patch("time.sleep") as sleep, self.assertRaisesRegex(RuntimeError, message):
+                    self.lab.bootstrap_etcd("192.168.101.10")
+                sleep.assert_not_called()
+                self.assertEqual(sum("bootstrap" in cmd for cmd in self.commands), 1)
+
+    def test_bootstrap_timeout_reports_last_status(self):
+        self.install["phase"] = "installing"
+        with patch("time.monotonic", side_effect=[0, 1, 601]), patch("time.sleep"):
+            with self.assertRaisesRegex(RuntimeError, "Timed out.*cp-1.*installing"):
+                self.lab.bootstrap_etcd("192.168.101.10")
+        self.assertFalse(any("bootstrap" in cmd for cmd in self.commands))
+
+    def test_destroy_cancellation_and_failure_keep_state_and_keys(self):
+        lab = self.lab
+        lab.STATE.touch()
+        lab.SECRETS.mkdir()
+        lab.KEY.touch()
+        with patch("builtins.input", return_value="no"), self.assertRaises(SystemExit):
+            lab.destroy(yes=False)
+        self.assertFalse(self.commands)
+        with patch.object(
+            lab, "run", side_effect=[None, subprocess.CalledProcessError(1, "terraform")]
+        ) as run:
+            with self.assertRaises(subprocess.CalledProcessError):
+                lab.destroy(yes=True)
+            self.assertIn(
+                call(*lab.TERRAFORM, "destroy", "-auto-approve", "-input=false"), run.call_args_list
+            )
+        self.assertTrue(lab.STATE.exists())
+        self.assertTrue(lab.KEY.exists())
+
+    def test_no_state_after_partial_apply_never_deletes_by_name(self):
+        lab = self.lab
+        lab.SECRETS.mkdir()
+        lab.APPLY_STARTED.touch()
+        self.domains.append("lab-router")
+        with self.assertRaisesRegex(RuntimeError, "lab-router"):
+            lab.destroy(yes=True)
+        self.assertTrue(lab.APPLY_STARTED.exists())
+        self.assertTrue(all("--all" in cmd for cmd in self.commands))
+
+    def test_user_key_and_unrelated_files_survive(self):
+        lab = self.lab
+        lab.SECRETS.mkdir()
+        lab.KEY.write_text("existing")
+        lab.PUBLIC_KEY.write_text("existing public key")
+        (lab.SECRETS / "unrelated").touch()
+        (lab.TF / ".terraform.lock.hcl").touch()
+        lab.deploy(yes=True)
+        lab.destroy(yes=True)
+        self.assertEqual(lab.KEY.read_text(), "existing")
+        self.assertEqual(lab.PUBLIC_KEY.read_text(), "existing public key")
+        self.assertTrue((lab.SECRETS / "unrelated").exists())
+        self.assertTrue((lab.TF / ".terraform.lock.hcl").exists())
+
+    def test_derived_public_key_is_cleaned_up(self):
+        lab = self.lab
+        lab.SECRETS.mkdir()
+        lab.KEY.write_text("existing")
+        lab.deploy(yes=True)
+        self.assertEqual(lab.PUBLIC_KEY.read_text().strip(), "derived public key")
+        lab.destroy(yes=True)
+        self.assertEqual(lab.KEY.read_text(), "existing")
+        self.assertFalse(lab.PUBLIC_KEY.exists())

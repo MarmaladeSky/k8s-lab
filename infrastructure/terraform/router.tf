@@ -11,7 +11,8 @@ locals {
   }
 
   router_image_dir = "${path.module}/images/router"
-  router_image     = "${local.router_image_dir}/${one(fileset(local.router_image_dir, "*.qcow2"))}"
+  # Inventory and teardown must also work before (or after) the image exists.
+  router_image = try("${local.router_image_dir}/${one(fileset(local.router_image_dir, "*.qcow2"))}", null)
 
   router_lans = {
     for az, network in local.availability_zones :
@@ -41,7 +42,14 @@ locals {
 }
 
 resource "terraform_data" "router_image" {
-  triggers_replace = filesha256(local.router_image)
+  triggers_replace = local.router_image == null ? null : filesha256(local.router_image)
+
+  lifecycle {
+    precondition {
+      condition     = local.router_image != null
+      error_message = "Build exactly one router QCOW2 image in images/router before applying."
+    }
+  }
 }
 
 resource "libvirt_volume" "router" {
@@ -58,7 +66,7 @@ resource "libvirt_volume" "router" {
     }
   }
 
-  create = {
+  create = local.router_image == null ? null : {
     content = {
       url = "file://${abspath(local.router_image)}"
     }

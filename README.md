@@ -17,12 +17,16 @@ HAProxy forwards Kubernetes API traffic to the control planes on port `6443`.
 
 ## Prerequisites
 
-Run the commands from the repository root. Use a Linux host with KVM, system
-libvirt, Nix with flakes enabled, Terraform, jq and OpenSSH. On NixOS, enable
-`virtualisation.libvirtd.enable` and add your account to the `libvirtd` group.
-Verify access as your regular user.
+Use an x86-64 Linux host with KVM, system libvirt and Nix with flakes enabled.
+On NixOS, enable `virtualisation.libvirtd.enable` and add your account to the
+`libvirtd` group.
+
+From the repository root, enter the development shell as your regular user.
+It provides Python, Terraform, `virsh`, `ip`, OpenSSH, jq, `talosctl`, `kubectl`,
+Helm and K9s. Run the remaining commands inside the shell.
 
 ```bash
+nix develop
 virsh -c qemu:///system list --all
 ip route
 ```
@@ -30,7 +34,38 @@ ip route
 Check for overlapping subnets before deployment. Keep Terraform state, generated
 images, inventory JSON and SSH keys out of Git.
 
-## First deployment
+## Deploy with Python
+
+For a fresh lab, run the following and review Terraform's plan when prompted.
+
+```bash
+python3 deploy.py deploy
+kubectl --kubeconfig .secrets/kubeconfig get nodes
+```
+
+The script checks tools, routes and libvirt before creating anything. It
+refuses to overwrite an existing lab. It builds the router, provisions the VMs
+with Terraform, boots Talos and installs Cilium, OpenEBS and CloudNativePG.
+Deployment finishes when all nine nodes and three `pg-blue` instances are ready.
+
+The script reuses `.secrets/k8s-lab` or generates a passphrase-free SSH key.
+It trusts the router's first SSH host key and records it in `.secrets/known_hosts`.
+
+**Destroy deletes all lab disks, including PostgreSQL data.** To remove the lab
+or clean up a failed deployment, run the following and type `destroy` to confirm.
+
+```bash
+python3 deploy.py destroy
+```
+
+Terraform removes the resources in its local state. If libvirt still reports
+lab resources, the script stops and keeps the files for recovery. Otherwise
+it removes generated files and preserves SSH keys you supplied. You can rerun
+`destroy` after fixing a failure. Both modes accept `--yes` to skip confirmation.
+
+## Manual deployment
+
+Use these steps in Bash as an alternative to `python3 deploy.py deploy`.
 
 ### 1. Prepare local files
 
@@ -44,39 +79,23 @@ mv .secrets/k8s-lab.pub infrastructure/router/admin.pub
 terraform -chdir=infrastructure/terraform init
 ```
 
-### 2. Build a temporary image
+### 2. Export the router inventory
 
-Terraform needs a QCOW2 file to evaluate the router disk configuration. Nix
-needs the DHCP and control plane inventory that Terraform calculates. On a fresh
-clone, use empty inventories for the first build only. Skip this step if the
-image and inventories already exist.
+Read the DHCP reservations and control plane addresses directly from Terraform.
 
 ```bash
-printf '[]\n' > infrastructure/router/dhcp-hosts.json
-printf '{}\n' > infrastructure/router/control-planes.json
-nix build path:./infrastructure/router#nixosConfigurations.router.config.system.build.images.qemu \
-  --out-link infrastructure/terraform/images/router
-```
-
-### 3. Export reservations and build the final image
-
-Read the calculated reservations from a temporary Terraform plan. This avoids
-deploying the temporary image. The plan can contain sensitive data. Delete it
-after exporting and never apply it.
-
-```bash
-terraform -chdir=infrastructure/terraform plan -out=../../.secrets/inventory.tfplan
-terraform -chdir=infrastructure/terraform show -json ../../.secrets/inventory.tfplan \
-  | jq -e '.planned_values.outputs.dhcp_hosts.value | select(type == "array" and length == 9)' \
+inventory=$(echo 'jsonencode(local.router_inventory)' \
+  | terraform -chdir=infrastructure/terraform console -no-color | jq -er 'fromjson')
+echo "$inventory" | jq -e '.dhcp_hosts | select(length == 9)' \
   > .secrets/dhcp-hosts.json && mv .secrets/dhcp-hosts.json infrastructure/router/dhcp-hosts.json
-terraform -chdir=infrastructure/terraform show -json ../../.secrets/inventory.tfplan \
-  | jq -e '.planned_values.outputs.control_planes.value | select(type == "object" and length == 3)' \
+echo "$inventory" | jq -e '.control_planes | select(length == 3)' \
   > .secrets/control-planes.json && mv .secrets/control-planes.json infrastructure/router/control-planes.json
-rm .secrets/inventory.tfplan
 ```
 
-Stop if either export fails. Check for three reservations and one control plane
-per zone, then rebuild.
+Stop if either export fails. Expect three reservations and one control plane
+per zone.
+
+### 3. Build the router image
 
 ```bash
 cat infrastructure/router/dhcp-hosts.json infrastructure/router/control-planes.json
@@ -112,7 +131,7 @@ still need testing from a LAN VM.
 ### 5. Reach the Talos nodes
 
 Exit SSH. Run the remaining commands on the host from the repository root in
-Bash. Install `talosctl`, `kubectl`, Helm and K9s.
+Bash.
 
 Export the node inventory and start the SSH tunnel. SSH stays silent after
 login. Leave it running through step 7.
@@ -229,8 +248,8 @@ kubectl --kubeconfig .secrets/kubeconfig -n postgres port-forward \
 
 ## Updating the router
 
-Repeat step 3 after inventory changes. For Nix-only changes, run just the final
-build. Then repeat step 4. A changed image hash triggers replacement of the
+Repeat steps 2 and 3 after inventory changes. For Nix-only changes, run step 3.
+Then repeat step 4. A changed image hash triggers replacement of the
 router disk and VM. Local changes inside the VM are lost. Verify any changed SSH
 host key before trusting it.
 
