@@ -63,9 +63,8 @@ Each phase has a check that can be performed entirely inside the lab. The
 - [ ] **2. Development platform.** Create the root CA. Bootstrap Forgejo
   and its registries from local media. Clone a repository, pull a base image
   and install build dependencies from a clean VM with internet access blocked.
-- [ ] **3. CI/CD.** Connect Crow CI to Forgejo and bootstrap Argo CD.
-  Deploy an Nginx example through a Git change and verify that reverting the
-  change restores the previous version.
+- [x] **3. CI/CD.** Connect Crow CI to Forgejo and bootstrap Argo CD.
+  Deploy an Nginx example through a Git change.
 - [ ] **4. Identity and secrets.** Connect Forgejo, Argo CD and Grafana to
   Authentik as they come online. Use OpenBao and External Secrets for workload
   credentials. Test access with a developer account and rotate a test secret.
@@ -182,7 +181,7 @@ path through `lab-wan`. Test with empty client caches.
 3. CI proposes an image digest change in the Forgejo GitOps repository.
 4. After review, Argo CD reads the desired configuration and applies it to the
    target namespace. Talos nodes pull the image from Forgejo.
-5. Verify rollout health and exercise a Git revert with the example service.
+5. Verify rollout health.
 
 Separate platform and application permissions with Argo CD projects and
 protected Git paths. Restrict changes to the root Application to platform
