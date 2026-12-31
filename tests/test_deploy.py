@@ -169,7 +169,7 @@ class DeploymentTests(unittest.TestCase):
         lab = self.lab
         lab.deploy(yes=True)
         self.assertEqual(
-            [cmd[3] for cmd in self.commands if cmd[0] == "helm"], ["cilium", "lvm-localpv", "cnpg", "argocd"]
+            [cmd[3] for cmd in self.commands if cmd[0] == "helm"], ["cilium", "argocd"]
         )
         self.assertEqual(sum("apply-config" in cmd for cmd in self.commands), 9)
         self.assertEqual(
@@ -179,7 +179,6 @@ class DeploymentTests(unittest.TestCase):
         self.assertTrue(
             all(lab.KUBECONFIG in cmd for cmd in self.commands if cmd[0] in ("kubectl", "helm"))
         )
-        self.assertTrue(any("cluster.postgresql.cnpg.io/pg-blue" in cmd for cmd in self.commands))
         self.assertEqual(self.ssh.call_args.args[0].count("-L"), 9)
         self.ssh.return_value.__exit__.assert_called_once()
         self.missing.update({"nix", "talosctl", "kubectl", "helm"})
@@ -210,9 +209,6 @@ class DeploymentTests(unittest.TestCase):
             "install_talos",
             "bootstrap_kubernetes",
             "install_cilium",
-            "install_openebs",
-            "install_cloudnative_pg",
-            "deploy_postgres",
             "install_argocd",
             "setup_gitops_repository",
             "deploy_nginx",

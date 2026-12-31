@@ -161,8 +161,6 @@
     nginx: '<path d="m12 1 9.5 5.5v11L12 23l-9.5-5.5v-11zM8.5 16V8l7 8V8" stroke-width="2"/>',
     server: '<rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><path d="M6 6.5h.1m-.1 11h.1M14 6.5h4m-4 11h4"/>',
     mesh: '<path d="m12 2 4.5 2.5v5L12 12 7.5 9.5v-5zm0 10v5L7.5 20 3 17v-5l4.5-2.5m9 0L21 12v5l-4.5 3-4.5-3"/>',
-    disk: '<rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="12" cy="12" r="5.5"/><path d="m17 17-5-5m-5 0h1"/>',
-    db: '<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14a8 3 0 0 0 16 0V5M4 12a8 3 0 0 0 16 0"/>',
     host: '<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M7 21h10m-5 0v-4M6 8l3 2-3 2m6 0h4"/>',
     router: '<path d="M3 8h18l-4-4m4 12H3l4 4M3 8l4 4m14 4-4-4"/>',
     zone: '<path d="m12 2 10 5-10 5L2 7zM2 7v10l10 5 10-5V7m-10 5v10"/>',
@@ -222,10 +220,6 @@
         'Nine Talos VMs form one Kubernetes cluster. Each zone has a control plane and two workers. Switch to Network to inspect individual machines.');
       node('cilium', right, 257 + offset, 'blue', 'mesh', 'Cilium', 'Pod networking',
         'Cilium provides pod networking and implements Kubernetes Services with eBPF. Pod addresses use 10.10.0.0/16 and Services use 10.11.0.0/16.');
-      node('storage', left, 424 + offset, 'blue', 'disk', 'OpenEBS', 'LVM storage',
-        'The openebs-lvm storage class creates local persistent volumes in the worker’s vg-data volume group. Each volume stays on its own node.');
-      node('pg', right, 424 + offset, 'blue', 'db', 'PostgreSQL', 'CloudNativePG',
-        'CloudNativePG manages pg-blue with one instance per zone. A commit needs one synchronous standby acknowledgment. The primary is available on port 5432.');
 
       edge('git', 'crow', 'mint', 'M352 130H257',
         'When a repository is enabled in Crow, Forgejo sends events to its HTTPS webhook. The event selects the matching workflows.', 'Webhook', 303, 118);
@@ -258,10 +252,6 @@
         'Each Talos node runs a Cilium agent. Cilium handles pod interfaces and replaces kube-proxy on the cluster.', 'CNI', mid, 285+offset);
       edge('cilium', 'nginx', 'blue', `M${right+104} ${257+offset}v-84`,
         'Cilium forwards traffic sent to the Nginx Service on port 80 to a ready Nginx pod.', 'Service', right+149, 216+offset);
-      edge('talos', 'storage', 'blue', `M${left+112} ${337+offset}v84`,
-        'Each worker uses /dev/vdb for its local vg-data volume group. OpenEBS allocates storage from that group.', 'Disks', left+148, 383+offset);
-      edge('pg', 'storage', 'blue', small ? 'M254 1010H349' : 'M1026 464H931',
-        'Each pg-blue instance requests a 10 GiB persistent volume. PostgreSQL replicates data between the three instances.', 'Volumes', mid, 452+offset);
     } else {
       drawNetwork(small, node, edge);
     }
@@ -337,7 +327,7 @@
         const row = y + 90 + 82*i;
         node(name, x+54, row, 'blue', i === 0 ? 'control' : 'server', name, role + ' · ' + ip,
           i === 0 ? `Talos control plane in ${id}. Runs etcd and the Kubernetes API server. HAProxy targets ${ip}:6443.`
-                  : `Talos worker in ${id}. Runs application pods and provides local LVM storage to OpenEBS on its second disk.`, width-54, 64);
+                  : `Talos worker in ${id}. Runs application pods.`, width-54, 64);
         const branch = x + 41 - 17*i;
         edge(id, name, 'blue', `M${branch} ${y+66}V${row+32}H${x+51}`,
           `The router reserves ${ip} for ${name} via DHCP on ${id}. It supplies the gateway, DNS and local time server at ${subnet}.1.`);

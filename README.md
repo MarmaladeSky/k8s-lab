@@ -145,14 +145,14 @@ kubectl --kubeconfig .secrets/kubeconfig get nodes
 The script checks tools, routes and libvirt before creating anything. It
 refuses to overwrite an existing lab. It builds the router and Forgejo images,
 provisions the VMs with Terraform, checks management DNS from the host and starts
-Forgejo and Crow CI before installing Talos, Cilium, OpenEBS, CloudNativePG and Argo CD.
-Deployment finishes when all nine nodes and three `pg-blue` instances are ready and
-prints the URL of the first deployment pull request.
+Forgejo and Crow CI before installing Talos, Cilium and Argo CD.
+Deployment finishes when all nine nodes are ready and prints the URL of the first
+deployment pull request.
 
 The script reuses `.secrets/k8s-lab` or generates a passphrase-free SSH key.
 It trusts the router's first SSH host key and records it in `.secrets/known_hosts`.
 
-**Destroy deletes all lab disks, including PostgreSQL data and Git repositories.**
+**Destroy deletes all lab disks, including Git repositories.**
 To remove the lab or clean up a failed deployment, run the following and type
 `destroy` to confirm.
 
@@ -299,7 +299,7 @@ talosctl get disks --insecure -n 127.168.101.10
 ### 6. Install Talos
 
 Use this step only for a fresh cluster. Check that `/dev/vda` is the 20 GiB
-system disk. Installation erases it. Workers use `/dev/vdb` for LVM.
+system disk. Installation erases it.
 Generate the credentials once and keep `.secrets/` private.
 
 ```bash
@@ -309,8 +309,7 @@ talosctl gen config k8s-lab https://192.168.200.2:6443 \
   --config-patch @cluster/talos/patches/registries.yaml \
   --config-patch "$(jq -Rsc -f cluster/talos/patches/trusted-roots.jq .secrets/root-ca.crt)" \
   --config-patch-control-plane @cluster/talos/patches/kube-proxy.yaml \
-  --config-patch-control-plane 'machine: {certSANs: [127.168.101.10]}' \
-  --config-patch-worker @cluster/talos/patches/lvm.yaml
+  --config-patch-control-plane 'machine: {certSANs: [127.168.101.10]}'
 ```
 
 Apply the matching configuration and zone labels to each node in maintenance
@@ -364,38 +363,7 @@ Expect nine `Ready` nodes, three per zone. Use this command to reconnect.
 k9s --kubeconfig .secrets/kubeconfig
 ```
 
-### 9. Deploy PostgreSQL with CloudNativePG
-
-Install OpenEBS LVM and CloudNativePG, then create `pg-blue`.
-
-```bash
-kubectl --kubeconfig .secrets/kubeconfig apply -f platform/openebs/namespace.yaml
-helm upgrade --install lvm-localpv lvm-localpv --repo https://openebs.github.io/lvm-localpv/ \
-  --version 1.10.1 --kubeconfig .secrets/kubeconfig -n openebs \
-  -f platform/openebs/values.yaml --wait
-kubectl --kubeconfig .secrets/kubeconfig apply -f platform/openebs/storageclass.yaml
-
-helm upgrade --install cnpg cloudnative-pg --repo https://cloudnative-pg.github.io/charts/ \
-  --version 0.30.0 --kubeconfig .secrets/kubeconfig -n cnpg-system --create-namespace \
-  -f platform/cloudnative-pg/values.yaml --wait
-
-kubectl --kubeconfig .secrets/kubeconfig apply -f platform/postgres/namespace.yaml
-kubectl --kubeconfig .secrets/kubeconfig apply -f platform/postgres/cluster.yaml
-kubectl --kubeconfig .secrets/kubeconfig -n postgres wait cluster.postgresql.cnpg.io/pg-blue \
-  --for=condition=Ready --for=jsonpath='{.status.readyInstances}'=3 --timeout=10m
-kubectl --kubeconfig .secrets/kubeconfig -n postgres get pods,pvc -o wide
-```
-
-Expect three `Bound` claims and one ready PostgreSQL pod per zone. Applications
-use `pg-blue-rw.postgres.svc.cluster.local:5432`. For temporary access from
-the host at `127.0.0.1:15432`, run this command.
-
-```bash
-kubectl --kubeconfig .secrets/kubeconfig -n postgres port-forward \
-  --address 127.0.0.1 svc/pg-blue-rw 15432:5432
-```
-
-### 10. Deploy the Nginx example with Argo CD
+### 9. Deploy the Nginx example with Argo CD
 
 Create the `gitops` repository, install Argo CD and deploy the public image. The last
 command creates the bot and `nginx-example`, then prints the pull request URL.

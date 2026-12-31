@@ -101,9 +101,6 @@ def deploy(yes):
         install_talos(topology)
         bootstrap_kubernetes(topology)
     install_cilium()
-    install_openebs()
-    install_cloudnative_pg()
-    deploy_postgres()
     install_argocd()
     setup_gitops_repository()
     deploy_nginx()
@@ -116,7 +113,7 @@ def deploy(yes):
 
 def destroy(yes):
     print(
-        "Destroying this lab deletes all lab VMs, disks (including PostgreSQL), "
+        "Destroying this lab deletes all lab VMs, disks, "
         "networks and temporary credentials. The root CA, Forgejo admin password "
         "and image cache are kept."
     )
@@ -795,8 +792,6 @@ def generate_talos_config(topology):
         "@cluster/talos/patches/kube-proxy.yaml",
         "--config-patch-control-plane",
         f"machine: {{certSANs: [{endpoint}]}}",
-        "--config-patch-worker",
-        "@cluster/talos/patches/lvm.yaml",
     )
 
 
@@ -984,50 +979,6 @@ def install_cilium():
         *(f"node/{name}" for name in NODES),
     )
     run(*KUBECTL, "get", "nodes", "-L", "topology.kubernetes.io/zone")
-
-
-def install_openebs():
-    run(*KUBECTL, "apply", "-f", "platform/openebs/namespace.yaml")
-    helm_install(
-        "lvm-localpv",
-        "lvm-localpv",
-        "https://openebs.github.io/lvm-localpv/",
-        "openebs",
-        "platform/openebs/values.yaml",
-        "--version",
-        "1.10.1",
-    )
-    run(*KUBECTL, "apply", "-f", "platform/openebs/storageclass.yaml")
-
-
-def install_cloudnative_pg():
-    helm_install(
-        "cnpg",
-        "cloudnative-pg",
-        "https://cloudnative-pg.github.io/charts/",
-        "cnpg-system",
-        "platform/cloudnative-pg/values.yaml",
-        "--version",
-        "0.30.0",
-        "--create-namespace",
-    )
-
-
-def deploy_postgres():
-    print("Creating pg-blue and waiting for all three instances")
-    run(*KUBECTL, "apply", "-f", "platform/postgres/namespace.yaml")
-    run(*KUBECTL, "apply", "-f", "platform/postgres/cluster.yaml")
-    run(
-        *KUBECTL,
-        "-n",
-        "postgres",
-        "wait",
-        "cluster.postgresql.cnpg.io/pg-blue",
-        "--for=condition=Ready",
-        "--for=jsonpath={.status.readyInstances}=3",
-        "--timeout=10m",
-    )
-    run(*KUBECTL, "-n", "postgres", "get", "pods,pvc", "-o", "wide")
 
 
 def install_argocd():

@@ -1,6 +1,0 @@
-apiVersion: v1alpha1
-kind: LVMVolumeGroupConfig
-name: vg-data
-provisioning:
-  volumeSelector:
-    match: disk.dev_path == "/dev/vdb"

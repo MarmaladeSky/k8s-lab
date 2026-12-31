@@ -18,10 +18,6 @@ a local copy of the software needed to bootstrap the lab.
   and NAT. The host reaches SSH at `192.168.200.2:22` and the Kubernetes API through
   HAProxy at `192.168.200.2:6443`.
 - [Cilium](platform/cilium/values.yaml) handles pod and Service networking.
-  [OpenEBS LVM](platform/openebs/storageclass.yaml) uses each worker's `vg-data`
-  volume group. [CloudNativePG](platform/cloudnative-pg/values.yaml) manages
-  [pg-blue](platform/postgres/cluster.yaml), with one PostgreSQL instance per
-  zone and one synchronous standby acknowledgment per commit.
 - The current build still uses public repositories, registries and DNS
   forwarding. The [offline bootstrap](#offline-bootstrap) work covers these
   dependencies.
@@ -74,9 +70,9 @@ Each phase has a check that can be performed entirely inside the lab. The
 - [ ] **4. Identity and secrets.** Connect Forgejo, Argo CD and Grafana to
   Authentik as they come online. Use OpenBao and External Secrets for workload
   credentials. Test access with a developer account and rotate a test secret.
-- [ ] **5. Data protection.** Configure backups and run a PostgreSQL
-  point-in-time restore. Before moving existing Helm deployments under Argo CD,
-  review ownership and resource differences, starting with manual sync.
+- [ ] **5. Data services.** Add worker data disks. Deliver OpenEBS,
+  CloudNativePG and `pg-blue` through Argo CD with manual sync. Configure
+  backups and run a PostgreSQL point-in-time restore.
 - [ ] **6. Application networking.** Add Cilium Gateway API, TLS and network
   policies. Reach `app.lab.test` from the host and verify that the database
   remains private.
@@ -152,9 +148,6 @@ For web applications, route HTTPS from HAProxy to a Cilium Gateway exposed
 through a NodePort on the workers. Use an `HTTPRoute` per application. Keep
 administration endpoints restricted to authorized lab clients. Applications
 reach the PostgreSQL primary at `pg-blue-rw.postgres.svc.cluster.local:5432`.
-Developers can use the
-[local port forward](README.md#9-deploy-postgresql-with-cloudnativepg) with
-individual database credentials.
 
 ## Offline bootstrap
 
@@ -179,8 +172,7 @@ back it up before moving any state to a management service.
 
 Inventory versions and checksums for each import. Include the images used to run
 CI builds. Replace the public URLs in the build and deployment inputs,
-including the [router flake](infrastructure/router/flake.nix) and
-[PostgreSQL image](platform/postgres/cluster.yaml). Disable upstream fallbacks,
+including the [router flake](infrastructure/router/flake.nix). Disable upstream fallbacks,
 public DNS forwarding and outbound internet access, including the existing NAT
 path through `lab-wan`. Test with empty client caches.
 

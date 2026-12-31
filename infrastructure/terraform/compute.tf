@@ -40,53 +40,36 @@ resource "libvirt_domain" "node" {
       target = { type = "serial", port = 0 }
     }]
 
-    disks = concat(
-      [
-        {
-          device = "disk"
-          driver = { name = "qemu", type = "qcow2" }
+    disks = [
+      {
+        device = "disk"
+        driver = { name = "qemu", type = "qcow2" }
 
-          source = {
-            volume = {
-              pool   = libvirt_volume.node[each.key].pool
-              volume = libvirt_volume.node[each.key].name
-            }
+        source = {
+          volume = {
+            pool   = libvirt_volume.node[each.key].pool
+            volume = libvirt_volume.node[each.key].name
           }
-
-          target = { dev = "vda", bus = "virtio" }
-          boot   = { order = 1 }
-        },
-        {
-          device    = "cdrom"
-          read_only = true
-          driver    = { name = "qemu", type = "raw" }
-
-          source = {
-            volume = {
-              pool   = libvirt_volume.talos_iso.pool
-              volume = libvirt_volume.talos_iso.name
-            }
-          }
-
-          target = { dev = "sda", bus = "sata" }
-          boot   = { order = 2 }
         }
-      ],
-      each.value.role == "worker" ? [
-        {
-          device = "disk"
-          driver = { name = "qemu", type = "qcow2" }
 
-          source = {
-            volume = {
-              pool   = libvirt_volume.data[each.key].pool
-              volume = libvirt_volume.data[each.key].name
-            }
+        target = { dev = "vda", bus = "virtio" }
+        boot   = { order = 1 }
+      },
+      {
+        device    = "cdrom"
+        read_only = true
+        driver    = { name = "qemu", type = "raw" }
+
+        source = {
+          volume = {
+            pool   = libvirt_volume.talos_iso.pool
+            volume = libvirt_volume.talos_iso.name
           }
-
-          target = { dev = "vdb", bus = "virtio" }
         }
-      ] : []
-    )
+
+        target = { dev = "sda", bus = "sata" }
+        boot   = { order = 2 }
+      }
+    ]
   }
 }
