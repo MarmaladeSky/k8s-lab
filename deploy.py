@@ -51,7 +51,6 @@ FORGEJO_ADMIN = "lab-admin"
 ACCESS = ROOT / "access"
 ACCESS_FILES = (
     "groups/developers.yaml",
-    "lab-login",
     "resources/openbao/main.tf",
     "resources/openbao/policies/developers.hcl",
 )

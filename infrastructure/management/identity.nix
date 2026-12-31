@@ -3,20 +3,19 @@ let
   tls = "/var/lib/openbao.pem";
   credential = "/run/credentials/openbao.service/tls.pem";
 
-  sshPlugin = pkgs.buildGoModule {
-    pname = "vault-plugin-auth-ssh";
-    version = "0-unstable-2026-12-02";
-    src = pkgs.fetchFromGitHub {
-      owner = "42wim";
-      repo = "vault-plugin-auth-ssh";
-      rev = "a0fdaccd447a99608837b2926f1995f98a8d2797";
-      hash = "sha256-OyzeSNl9U4QWdFzki/xpizrwx64vXfLKlce2RO4HPZc=";
-    };
-    vendorHash = "sha256-afV4RE6VTkZ9nIbMiIb674WgHQ+ZuYOXKIjji49NkDQ=";
-    subPackages = [ "cmd/vault-plugin-auth-ssh" ];
-  };
-
   accessToken = "/var/lib/access-token";
+  people = "/var/lib/access/repository/people";
+  issuer = "/var/lib/access/issuer";
+  address = "https://secrets.lab.test";
+
+  issueToken = pkgs.writeShellScript "issue-token" ''
+    set -euo pipefail
+    export VAULT_ADDR=${address} VAULT_TOKEN=$(< ${issuer})
+    read -r _ key < "$SSH_USER_AUTH"
+    file=$(${pkgs.gnugrep}/bin/grep -lF "$key" ${people}/*.pub)
+    name=$(${pkgs.coreutils}/bin/basename "$file" .pub)
+    ${pkgs.openbao}/bin/bao token create -role=people -entity-alias="$name" -field=token
+  '';
 in
 {
   networking.hostName = "lab-identity";
@@ -29,15 +28,8 @@ in
 
     settings = {
       ui = true;
-      api_addr = "https://secrets.lab.test";
+      api_addr = address;
       cluster_addr = "https://127.0.0.1:8201";
-      plugin_directory = "${sshPlugin}/bin";
-      plugin_auto_register = true;
-      plugin.auth.${sshPlugin.pname} = {
-        command = sshPlugin.pname;
-        version = "v0.0.0";
-        sha256sum = builtins.hashFile "sha256" "${sshPlugin}/bin/${sshPlugin.pname}";
-      };
       storage.raft.path = "/var/lib/openbao";
 
       listener.default = {
@@ -72,6 +64,17 @@ in
 
   nixpkgs.config.allowUnfreePredicate = pkg: lib.getName pkg == "terraform";
 
+  users.groups.token = { };
+  users.users.access = {
+    isSystemUser = true;
+    group = "token";
+  };
+  users.users.token = {
+    isSystemUser = true;
+    group = "token";
+    useDefaultShell = true;
+  };
+
   systemd.services.access = {
     description = "Apply the access repository";
     startAt = "minutely";
@@ -79,26 +82,57 @@ in
     unitConfig.ConditionPathExists = accessToken;
     path = [
       pkgs.gitMinimal
+      pkgs.openbao
       (pkgs.terraform.withPlugins (plugins: [ plugins.hashicorp_vault ]))
     ];
-    environment.VAULT_ADDR = "https://secrets.lab.test";
+    environment.VAULT_ADDR = address;
     serviceConfig = {
       Type = "oneshot";
-      DynamicUser = true;
+      TimeoutStartSec = "2min";
+      User = "access";
       LoadCredential = "token:${accessToken}";
-      RuntimeDirectory = "access";
-      WorkingDirectory = "/run/access";
+      WorkingDirectory = "/var/lib/access";
       StateDirectory = "access";
-      StateDirectoryMode = "0700";
+      StateDirectoryMode = "0750";
+      UMask = "0027";
     };
     script = ''
       export VAULT_TOKEN=$(<"$CREDENTIALS_DIRECTORY/token")
-      git clone --quiet --depth 1 https://git.lab.test/lab-admin/access.git .
-      for folder in resources/*; do
+      bao token create -orphan -policy=issue-tokens -ttl=5m -field=token > issuer.new
+      mv issuer.new ${issuer}
+
+      [[ -d repository ]] || git clone --quiet https://git.lab.test/lab-admin/access.git repository
+      git -C repository fetch --quiet
+      git -C repository reset --quiet --hard origin/master
+
+      umask 077
+      for folder in repository/resources/*; do
         state=$STATE_DIRECTORY/$(basename "$folder").tfstate
         terraform -chdir="$folder" init -input=false -no-color -backend-config="path=$state"
         terraform -chdir="$folder" apply -input=false -no-color -auto-approve
       done
+    '';
+  };
+
+  # The key alone identifies the person, and every connection only prints a token.
+  services.openssh.extraConfig = ''
+    Match User token
+      AuthorizedKeysFile none
+      AuthorizedKeysCommand /etc/ssh/people-keys
+      AuthorizedKeysCommandUser token
+      ExposeAuthInfo yes
+      ForceCommand ${issueToken}
+      DisableForwarding yes
+      PermitTTY no
+      PermitUserRC no
+  '';
+
+  # sshd only runs a command whose parent directories are writable by root alone.
+  environment.etc."ssh/people-keys" = {
+    mode = "0555";
+    text = ''
+      #!/bin/sh
+      exec ${pkgs.gnugrep}/bin/grep -h "" ${people}/*.pub
     '';
   };
 }

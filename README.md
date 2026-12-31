@@ -74,14 +74,14 @@ the VM applies `master` with Terraform every minute. Only `lab-admin` can merge.
 
 - **Add.** Put the public SSH key in `people/<name>.pub` and list the name in
   `groups/developers.yaml`.
-- **Remove.** Delete the key and the name. OpenBao then refuses the key and any
-  token issued for it.
+- **Remove.** Delete the key and the name. OpenBao then refuses the person and any
+  token issued to them.
 - **Change permissions.** Edit the group's policy in `resources/openbao/policies/`.
 
-Sign in with a key loaded in `ssh-agent`. The command prints a token for one hour.
+Sign in with the SSH key. The command prints a token for one hour.
 
 ```bash
-SSL_CERT_FILE=.secrets/root-ca.crt python3 ../access/lab-login <name>
+ssh -T -i <private key> token@192.168.100.11
 ```
 
 ## Crow CI

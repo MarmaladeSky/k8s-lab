@@ -11,10 +11,9 @@ terraform {
 locals {
   access = "${path.root}/../.."
 
-  people = {
-    for file in fileset("${local.access}/people", "*.pub") :
-    trimsuffix(file, ".pub") => regex("^\\S+ \\S+", file("${local.access}/people/${file}"))
-  }
+  people = toset([
+    for file in fileset("${local.access}/people", "*.pub") : trimsuffix(file, ".pub")
+  ])
 
   groups = {
     for file in fileset("${local.access}/groups", "*.yaml") :
@@ -24,36 +23,13 @@ locals {
 
 check "group_members" {
   assert {
-    condition     = length(setsubtract(flatten(values(local.groups)), keys(local.people))) == 0
+    condition     = length(setsubtract(flatten(values(local.groups)), local.people)) == 0
     error_message = "Groups list people without a key in people/."
   }
 }
 
-resource "vault_auth_backend" "ssh" {
-  type = "vault-plugin-auth-ssh"
-  path = "ssh"
-}
-
-resource "vault_generic_endpoint" "ssh_config" {
-  path                 = "auth/${vault_auth_backend.ssh.path}/config"
-  ignore_absent_fields = true
-  disable_delete       = true
-
-  data_json = jsonencode({ secure_nonce = true })
-}
-
-resource "vault_generic_endpoint" "ssh_key" {
-  for_each   = local.people
-  depends_on = [vault_generic_endpoint.ssh_config]
-
-  path                 = "auth/${vault_auth_backend.ssh.path}/role/${each.key}"
-  ignore_absent_fields = true
-
-  data_json = jsonencode({
-    public_keys   = [each.value]
-    token_ttl     = 3600
-    token_max_ttl = 3600
-  })
+data "vault_auth_backend" "token" {
+  path = "token"
 }
 
 resource "vault_identity_entity" "person" {
@@ -62,12 +38,32 @@ resource "vault_identity_entity" "person" {
   name = each.key
 }
 
-resource "vault_identity_entity_alias" "ssh" {
+resource "vault_identity_entity_alias" "person" {
   for_each = local.people
 
   name           = each.key
-  mount_accessor = vault_auth_backend.ssh.accessor
+  mount_accessor = data.vault_auth_backend.token.accessor
   canonical_id   = vault_identity_entity.person[each.key].id
+}
+
+resource "vault_token_auth_backend_role" "people" {
+  depends_on = [vault_identity_entity_alias.person]
+
+  role_name              = "people"
+  allowed_entity_aliases = local.people
+  allowed_policies       = ["default"]
+  orphan                 = true
+  renewable              = false
+  token_explicit_max_ttl = 3600
+}
+
+resource "vault_policy" "issue_tokens" {
+  name   = "issue-tokens"
+  policy = <<-EOT
+    path "auth/token/create/people" {
+      capabilities = ["update"]
+    }
+  EOT
 }
 
 resource "vault_identity_group" "group" {
@@ -75,7 +71,7 @@ resource "vault_identity_group" "group" {
 
   name              = each.key
   policies          = [each.key]
-  member_entity_ids = [for name in setintersection(each.value, keys(local.people)) : vault_identity_entity.person[name].id]
+  member_entity_ids = [for name in setintersection(each.value, local.people) : vault_identity_entity.person[name].id]
 }
 
 resource "vault_policy" "group" {
