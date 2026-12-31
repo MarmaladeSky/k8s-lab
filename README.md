@@ -78,6 +78,12 @@ the VM applies `master` with Terraform every minute. Only `lab-admin` can merge.
   token issued for it.
 - **Change permissions.** Edit the group's policy in `resources/openbao/policies/`.
 
+Sign in with a key loaded in `ssh-agent`. The command prints a token for one hour.
+
+```bash
+SSL_CERT_FILE=.secrets/root-ca.crt python3 ../access/lab-login <name>
+```
+
 ## Crow CI
 
 The Forgejo VM (4 vCPUs, 6 GiB RAM) also runs Crow and one Docker agent.
