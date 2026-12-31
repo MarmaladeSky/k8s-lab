@@ -34,7 +34,7 @@ KVM host
 │   └── NixOS router · HAProxy · dnsmasq · Chrony
 ├── Management network · lab-mgmt
 │   ├── Git and CI       Forgejo · Crow CI
-│   ├── Identity         Authentik · OpenBao
+│   ├── Identity         OpenBao · access job
 │   ├── Storage          SeaweedFS · backup repositories
 │   └── Monitoring       Grafana · VictoriaMetrics · Loki · Alertmanager · Uptime Kuma
 └── Talos Kubernetes
@@ -65,9 +65,10 @@ Each phase has a check that can be performed entirely inside the lab. The
   and install build dependencies from a clean VM with internet access blocked.
 - [x] **3. CI/CD.** Connect Crow CI to Forgejo and bootstrap Argo CD.
   Deploy an Nginx example through a Git change.
-- [ ] **4. Identity and secrets.** Connect Forgejo, Argo CD and Grafana to
-  Authentik as they come online. Use OpenBao and External Secrets for workload
-  credentials. Test access with a developer account and rotate a test secret.
+- [ ] **4. Identity and secrets.** Connect Forgejo, Kubernetes, Argo CD and
+  Grafana to OpenBao as they come online. Manage people and groups in an `access`
+  repository applied by Terraform. Use External Secrets for workload credentials.
+  Test a developer agent with only an SSH key, remove it and rotate a test secret.
 - [ ] **5. Data services.** Add worker data disks. Deliver OpenEBS,
   CloudNativePG and `pg-blue` through Argo CD with manual sync. Configure
   backups and run a PostgreSQL point-in-time restore.
@@ -106,12 +107,12 @@ effects of concurrent builds, indexing and backups.
 | --------------------- | -----: | -----------: | ---------: | ----------: | ---------: |
 | Router                |      1 |            1 |      1 GiB |           1 |      1 GiB |
 | Git and CI            |      1 |            2 |      4 GiB |           2 |      4 GiB |
-| Identity and secrets  |      1 |            2 |      4 GiB |           2 |      4 GiB |
+| Identity and secrets  |      1 |            1 |      1 GiB |           1 |      1 GiB |
 | Object storage        |      1 |            4 |      8 GiB |           4 |      8 GiB |
 | Monitoring            |      1 |            4 |      8 GiB |           4 |      8 GiB |
 | Control planes        |      3 |            2 |      3 GiB |           6 |      9 GiB |
 | Workers               |      6 |            4 |      8 GiB |          24 |     48 GiB |
-| **Total**             | **14** |              |            |      **43** | **82 GiB** |
+| **Total**             | **14** |              |            |      **42** | **79 GiB** |
 
 ## Networking and names
 
@@ -132,7 +133,6 @@ signing key in `.secrets/` on the host.
 | `git.lab.test`      | Forgejo                                                         |
 | `ci.lab.test`       | Crow CI                                                         |
 | `argocd.lab.test`   | Argo CD                                                         |
-| `auth.lab.test`     | Authentik                                                       |
 | `secrets.lab.test`  | OpenBao                                                         |
 | `grafana.lab.test`  | Grafana                                                         |
 | `storage.lab.test`  | SeaweedFS S3 endpoint                                           |
@@ -280,7 +280,7 @@ different operator.
 
 | Resource                       | Recommended               | Alternative 1            | Alternative 2                 |
 | ------------------------------ | ------------------------- | ------------------------ | ----------------------------- |
-| Identity and single sign-on    | Authentik                 | Keycloak                 | Zitadel                       |
+| Identity and single sign-on    | OpenBao                   | Authentik                | Keycloak                      |
 | Directory service              | FreeIPA                   | OpenLDAP                 | LLDAP                         |
 | Secrets management             | OpenBao                   | HashiCorp Vault          | Infisical                     |
 | Kubernetes secrets integration | External Secrets Operator | Secrets Store CSI Driver | SOPS + age                    |
