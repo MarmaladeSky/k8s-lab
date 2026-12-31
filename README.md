@@ -69,6 +69,15 @@ OpenBao runs on its own VM at `192.168.100.11` and serves `https://secrets.lab.t
 It unlocks itself with a key created on the VM. Sign in with the `root_token` from
 `.secrets/openbao-init.json`. `destroy` deletes this file with the VM.
 
+Deployment creates `lab-admin/access` from [access/](access/). The `access` service on
+the VM applies `master` with Terraform every minute. Only `lab-admin` can merge.
+
+- **Add.** Put the public SSH key in `people/<name>.pub` and list the name in
+  `groups/developers.yaml`.
+- **Remove.** Delete the key and the name. OpenBao then refuses the key and any
+  token issued for it.
+- **Change permissions.** Edit the group's policy in `resources/openbao/policies/`.
+
 ## Crow CI
 
 The Forgejo VM (4 vCPUs, 6 GiB RAM) also runs Crow and one Docker agent.
@@ -273,13 +282,14 @@ ssh -i .secrets/k8s-lab -o UserKnownHostsFile=.secrets/known_hosts root@192.168.
 
 Sign in with the printed password and add `infrastructure/router/admin.pub` as an
 SSH key in the user settings. Use the current Forgejo password to register
-Crow and start its server and agent. Then start OpenBao.
+Crow and start its server and agent. Then start OpenBao and apply
+the `access` repository.
 
 ```bash
 read -rsp 'Forgejo password: ' password
 (umask 077 && printf '%s\n' "$password" > .secrets/forgejo-admin-password)
 unset password
-python3 -c 'import deploy; deploy.start_crow_server(); deploy.start_crow_agent(); deploy.start_openbao()'
+python3 -c 'import deploy; deploy.start_crow_server(); deploy.start_crow_agent(); deploy.start_openbao(); deploy.setup_access()'
 ```
 
 ### 5. Reach the Talos nodes

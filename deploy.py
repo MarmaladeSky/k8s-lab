@@ -48,6 +48,13 @@ CI_URL = f"https://{CI_NAME}:8443"
 IDENTITY_IP = "192.168.100.11"
 SECRETS_NAME = "secrets.lab.test"
 FORGEJO_ADMIN = "lab-admin"
+ACCESS = ROOT / "access"
+ACCESS_FILES = (
+    "groups/developers.yaml",
+    "resources/openbao/main.tf",
+    "resources/openbao/policies/developers.hcl",
+)
+ACCESS_API = f"/api/v1/repos/{FORGEJO_ADMIN}/access"
 GITOPS_BOT = "gitops-bot"
 GITOPS = ROOT / "gitops"
 GITOPS_API = f"/api/v1/repos/{FORGEJO_ADMIN}/gitops"
@@ -101,6 +108,7 @@ def deploy(yes):
     start_crow_server()
     start_crow_agent()
     start_openbao()
+    setup_access()
     generate_talos_config(topology)
     with ssh_tunnel(topology):
         install_talos(topology)
@@ -481,12 +489,8 @@ def commit_files(api, source, names, message):
     return json.loads(result)["commit"]["sha"]
 
 
-# GitOps
-
-
-def setup_gitops_repository():
-    create_repository("gitops")
-    commit_files(GITOPS_API, GITOPS, (NGINX_MANIFEST,), "Deploy the public Nginx image")
+def protect_master(api):
+    """Let only the administrator push and merge."""
     protection = {
         "rule_name": "master",
         "enable_push": True,
@@ -495,7 +499,16 @@ def setup_gitops_repository():
         "enable_merge_whitelist": True,
         "merge_whitelist_usernames": [FORGEJO_ADMIN],
     }
-    forgejo_write(f"{GITOPS_API}/branch_protections", protection)
+    forgejo_write(f"{api}/branch_protections", protection)
+
+
+# GitOps
+
+
+def setup_gitops_repository():
+    create_repository("gitops")
+    commit_files(GITOPS_API, GITOPS, (NGINX_MANIFEST,), "Deploy the public Nginx image")
+    protect_master(GITOPS_API)
 
 
 def setup_gitops_bot():
@@ -782,6 +795,19 @@ def start_openbao():
         " -recovery-shares=1 -recovery-threshold=1 -format=json",
     )
     OPENBAO_INIT.write_text(credentials + "\n")
+
+
+def setup_access():
+    create_repository("access")
+    commit_files(ACCESS_API, ACCESS, ACCESS_FILES, "Define groups and their permissions")
+    protect_master(ACCESS_API)
+    print("Applying the access repository")
+    run(
+        *SSH,
+        f"root@{IDENTITY_IP}",
+        "umask 077 && cat > /var/lib/access-token && systemctl start access",
+        input=json.loads(OPENBAO_INIT.read_text())["root_token"],
+    )
 
 
 # Talos and Kubernetes

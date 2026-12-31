@@ -27,6 +27,10 @@ class DeploymentTests(unittest.TestCase):
         self.lab.EXAMPLE.mkdir()
         for name in ("index.html", "Dockerfile", ".crow.yml"):
             (self.lab.EXAMPLE / name).write_text(f"sample {name}\n")
+        for name in self.lab.ACCESS_FILES:
+            path = self.lab.ACCESS / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(f"sample {name}\n")
         manifest = self.lab.GITOPS / self.lab.NGINX_MANIFEST
         manifest.parent.mkdir(parents=True)
         manifest.write_text("image: docker.io/library/nginx:1.29-alpine\n")
@@ -103,6 +107,8 @@ class DeploymentTests(unittest.TestCase):
             result = json.dumps([{"RepoDigests": [self.image_ref], "Config": {"Labels": labels}}])
         elif args[0] == "ssh" and args[-1].startswith("docker run "):
             result = self.served_page
+        elif args[0] == "ssh" and args[-1].startswith("bao operator init "):
+            result = '{"root_token": "test-root-token"}'
         elif args[0] == "ssh-keygen":
             if "-y" in args:
                 result = "derived public key"
@@ -206,6 +212,7 @@ class DeploymentTests(unittest.TestCase):
             "start_crow_server",
             "start_crow_agent",
             "start_openbao",
+            "setup_access",
             "generate_talos_config",
             "install_talos",
             "bootstrap_kubernetes",
@@ -340,22 +347,28 @@ class DeploymentTests(unittest.TestCase):
                 self.assertNotIn("nginx-example/contents", str(self.commands))
                 self.lab.destroy(yes=True)
 
-    def test_gitops_repository_is_independent_and_protected(self):
+    def test_delivery_repositories_are_independent_and_protected(self):
         lab = self.lab
         lab.deploy(yes=True)
         api = f"https://{lab.GIT_NAME}/api/v1"
         self.assertEqual(
             [repo["name"] for repo in self.json_posts[f"{api}/user/repos"]],
-            ["gitops", "nginx-example"],
+            ["access", "gitops", "nginx-example"],
         )
         self.assertFalse(any(cmd[0] == "git" for cmd in self.commands))
-        [commit] = self.json_posts[f"{api}/repos/lab-admin/gitops/contents"]
-        self.assertEqual([f["path"] for f in commit["files"]], ["apps/nginx/nginx.yaml"])
-        [rule] = self.json_posts[f"{api}/repos/lab-admin/gitops/branch_protections"]
-        self.assertEqual(rule["rule_name"], "master")
-        for action in ("push", "merge"):
-            self.assertTrue(rule[f"enable_{action}_whitelist"])
-            self.assertEqual(rule[f"{action}_whitelist_usernames"], ["lab-admin"])
+        for name, files in (("access", lab.ACCESS_FILES), ("gitops", (lab.NGINX_MANIFEST,))):
+            [commit] = self.json_posts[f"{api}/repos/lab-admin/{name}/contents"]
+            self.assertEqual([f["path"] for f in commit["files"]], list(files))
+            [rule] = self.json_posts[f"{api}/repos/lab-admin/{name}/branch_protections"]
+            self.assertEqual(rule["rule_name"], "master")
+            for action in ("push", "merge"):
+                self.assertTrue(rule[f"enable_{action}_whitelist"])
+                self.assertEqual(rule[f"{action}_whitelist_usernames"], ["lab-admin"])
+
+    def test_access_job_gets_its_token_only_through_stdin(self):
+        self.lab.deploy(yes=True)
+        self.assertIn("test-root-token", self.inputs)
+        self.assertNotIn("test-root-token", str(self.commands))
 
     def test_gitops_bot_reaches_only_the_gitops_repository(self):
         lab = self.lab
