@@ -33,8 +33,7 @@ KVM host
 ├── Router SSH and Kubernetes API via lab-wan
 │   └── NixOS router · HAProxy · dnsmasq · Chrony
 ├── Management network · lab-mgmt
-│   ├── Git and CI       Forgejo · Crow CI server
-│   ├── CI runner        Crow CI agent and isolated builds
+│   ├── Git and CI       Forgejo · Crow CI
 │   ├── Identity         Authentik · OpenBao
 │   ├── Storage          SeaweedFS · backup repositories
 │   └── Monitoring       Grafana · VictoriaMetrics · Loki · Alertmanager · Uptime Kuma
@@ -64,9 +63,9 @@ Each phase has a check that can be performed entirely inside the lab. The
 - [ ] **2. Development platform.** Create the root CA. Bootstrap Forgejo
   and its registries from local media. Clone a repository, pull a base image
   and install build dependencies from a clean VM with internet access blocked.
-- [ ] **3. CI/CD.** Connect Crow CI to Forgejo, isolate the runner and
-  bootstrap Argo CD. Deploy an Nginx example through a Git change and verify
-  that reverting the change restores the previous version.
+- [ ] **3. CI/CD.** Connect Crow CI to Forgejo and bootstrap Argo CD.
+  Deploy an Nginx example through a Git change and verify that reverting the
+  change restores the previous version.
 - [ ] **4. Identity and secrets.** Connect Forgejo, Argo CD and Grafana to
   Authentik as they come online. Use OpenBao and External Secrets for workload
   credentials. Test access with a developer account and rotate a test secret.
@@ -107,14 +106,13 @@ effects of concurrent builds, indexing and backups.
 | VM or group           |  Count | vCPUs per VM | RAM per VM | Total vCPUs |  Total RAM |
 | --------------------- | -----: | -----------: | ---------: | ----------: | ---------: |
 | Router                |      1 |            1 |      1 GiB |           1 |      1 GiB |
-| Git and CI server     |      1 |            2 |      4 GiB |           2 |      4 GiB |
-| CI runner             |      1 |            4 |      8 GiB |           4 |      8 GiB |
+| Git and CI            |      1 |            2 |      4 GiB |           2 |      4 GiB |
 | Identity and secrets  |      1 |            2 |      4 GiB |           2 |      4 GiB |
 | Object storage        |      1 |            4 |      8 GiB |           4 |      8 GiB |
 | Monitoring            |      1 |            4 |      8 GiB |           4 |      8 GiB |
 | Control planes        |      3 |            2 |      3 GiB |           6 |      9 GiB |
 | Workers               |      6 |            4 |      8 GiB |          24 |     48 GiB |
-| **Total**             | **15** |              |            |      **47** | **90 GiB** |
+| **Total**             | **14** |              |            |      **43** | **82 GiB** |
 
 ## Networking and names
 
@@ -179,8 +177,8 @@ path through `lab-wan`. Test with empty client caches.
 ## Delivery workflow
 
 1. Developers push changes to a microservice repository in Forgejo.
-2. A Crow CI runner tests the code, builds and scans an image, then pushes it
-   to Forgejo. The runner has no production kubeconfig.
+2. Crow CI tests the code, builds and scans an image, then pushes it to
+   Forgejo. It has no production kubeconfig.
 3. CI proposes an image digest change in the Forgejo GitOps repository.
 4. After review, Argo CD reads the desired configuration and applies it to the
    target namespace. Talos nodes pull the image from Forgejo.
