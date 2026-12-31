@@ -12,7 +12,7 @@ a local copy of the software needed to bootstrap the lab.
 ## Starting point
 
 - [Terraform](infrastructure/terraform/) provisions five libvirt networks, a
-  NixOS router, a [Forgejo VM](infrastructure/git/flake.nix) and nine Talos VMs.
+  NixOS router, [Forgejo and OpenBao VMs](infrastructure/management/flake.nix) and nine Talos VMs.
   Each of the three simulated zones has one control plane and two workers.
 - The [router](infrastructure/router/flake.nix) provides DHCP, DNS, NTP, routing
   and NAT. The host reaches SSH at `192.168.200.2:22` and the Kubernetes API through

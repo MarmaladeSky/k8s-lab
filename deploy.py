@@ -22,8 +22,9 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 ROOT = Path(__file__).resolve().parent
 TF = ROOT / "infrastructure/terraform"
 ROUTER = ROOT / "infrastructure/router"
-GIT = ROOT / "infrastructure/git"
+MANAGEMENT = ROOT / "infrastructure/management"
 IMAGES = TF / "images"
+IMAGE_PROJECTS = {"router": ROUTER, "git": MANAGEMENT, "identity": MANAGEMENT}
 TALOS = ROOT / "cluster/talos"
 CACHE_DISK = ROOT / ".cache/images.img"
 SECRETS = ROOT / ".secrets"
@@ -35,6 +36,7 @@ KUBECONFIG = SECRETS / "kubeconfig"
 ROOT_CA = SECRETS / "root-ca.crt"
 ROOT_CA_KEY = SECRETS / "root-ca.key"
 FORGEJO_PASSWORD = SECRETS / "forgejo-admin-password"
+OPENBAO_INIT = SECRETS / "openbao-init.json"
 STATE = TF / "terraform.tfstate"
 BACKUP = TF / "terraform.tfstate.backup"
 
@@ -43,6 +45,8 @@ GIT_IP = "192.168.100.10"
 GIT_NAME = "git.lab.test"
 CI_NAME = "ci.lab.test"
 CI_URL = f"https://{CI_NAME}:8443"
+IDENTITY_IP = "192.168.100.11"
+SECRETS_NAME = "secrets.lab.test"
 FORGEJO_ADMIN = "lab-admin"
 GITOPS_BOT = "gitops-bot"
 GITOPS = ROOT / "gitops"
@@ -55,7 +59,7 @@ MANAGEMENT_HOST_IP = "192.168.100.2"
 CONTROL_PLANES = ("cp-1", "cp-2", "cp-3")
 WORKERS = ("worker-1", "worker-2", "worker-3", "worker-4", "worker-5", "worker-6")
 NODES = CONTROL_PLANES + WORKERS
-VMS = ("lab-router", "lab-git") + NODES
+VMS = ("lab-router", "lab-git", "lab-identity") + NODES
 SUBNETS = (
     "192.168.200.0/24",
     "192.168.100.0/24",
@@ -96,6 +100,7 @@ def deploy(yes):
     start_forgejo()
     start_crow_server()
     start_crow_agent()
+    start_openbao()
     generate_talos_config(topology)
     with ssh_tunnel(topology):
         install_talos(topology)
@@ -280,14 +285,14 @@ def export_router_inventory():
 
 def build_images():
     IMAGES.mkdir(exist_ok=True)
-    shutil.copyfile(PUBLIC_KEY, GIT / "admin.pub")
-    shutil.copyfile(ROOT_CA, GIT / "root-ca.crt")
-    for name in ("router", "git"):
+    shutil.copyfile(PUBLIC_KEY, MANAGEMENT / "admin.pub")
+    shutil.copyfile(ROOT_CA, MANAGEMENT / "root-ca.crt")
+    for name, project in IMAGE_PROJECTS.items():
         print(f"Building the {name} image")
         run(
             "nix",
             "build",
-            f"path:./infrastructure/{name}#nixosConfigurations.{name}.config.system.build.images.qemu",
+            f"path:{project}#nixosConfigurations.{name}.config.system.build.images.qemu",
             "--out-link",
             IMAGES / name,
         )
@@ -758,6 +763,27 @@ def verify_example_image(commit):
     return ref
 
 
+# OpenBao
+
+
+def start_openbao():
+    host = f"root@{IDENTITY_IP}"
+    wait_for("identity VM SSH", *SSH, host, "true")
+    run(
+        *SSH,
+        host,
+        "umask 077 && cat > /var/lib/openbao.pem && systemctl start openbao",
+        input=sign_certificate(SECRETS_NAME),
+    )
+    credentials = output(
+        *SSH,
+        host,
+        f"bao operator init -address=https://{SECRETS_NAME}"
+        " -recovery-shares=1 -recovery-threshold=1 -format=json",
+    )
+    OPENBAO_INIT.write_text(credentials + "\n")
+
+
 # Talos and Kubernetes
 
 
@@ -1055,16 +1081,16 @@ def clean_local_files():
         GENERATED_KEY.unlink()
     for name in ("dhcp-hosts.json", "control-planes.json"):
         (ROUTER / name).unlink(missing_ok=True)
-    (GIT / "admin.pub").unlink(missing_ok=True)
-    (GIT / "root-ca.crt").unlink(missing_ok=True)
+    (MANAGEMENT / "admin.pub").unlink(missing_ok=True)
+    (MANAGEMENT / "root-ca.crt").unlink(missing_ok=True)
     (TALOS / "topology.json").unlink(missing_ok=True)
-    for name in ("router", "git"):
+    for name in IMAGE_PROJECTS:
         if (IMAGES / name).is_symlink():
             (IMAGES / name).unlink()
     for directory in (TF / ".terraform", SECRETS / "browser"):
         if directory.exists():
             shutil.rmtree(directory)
-    for path in (STATE, BACKUP, APPLY_STARTED):
+    for path in (STATE, BACKUP, APPLY_STARTED, OPENBAO_INIT):
         path.unlink(missing_ok=True)
     for directory in (IMAGES, SECRETS):
         if directory.is_dir() and not any(directory.iterdir()):

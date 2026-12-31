@@ -1,7 +1,7 @@
 # Local Kubernetes lab
 
-Terraform manages five libvirt networks, a NixOS router, a Forgejo VM and nine
-Talos VMs on a single KVM host. Each zone has one control plane and two workers.
+Terraform manages five libvirt networks, a NixOS router, Forgejo and OpenBao VMs
+and nine Talos VMs on a single KVM host. Each zone has one control plane and two workers.
 
 | Network  | Bridge      | Subnet           | Host address  | Router interface | Router address |
 | -------- | ----------- | ---------------- | ------------- | ---------------- | -------------- |
@@ -63,10 +63,16 @@ Zot runs on the same VM and caches images from `docker.io`, `ghcr.io`, `quay.io`
 internet. The cache lives in `.cache/images.img` and survives `destroy`. To clear it,
 delete the file after `destroy`.
 
+## OpenBao
+
+OpenBao runs on its own VM at `192.168.100.11` and serves `https://secrets.lab.test`.
+It unlocks itself with a key created on the VM. Sign in with the `root_token` from
+`.secrets/openbao-init.json`. `destroy` deletes this file with the VM.
+
 ## Crow CI
 
 The Forgejo VM (4 vCPUs, 6 GiB RAM) also runs Crow and one Docker agent.
-`./browser.sh` opens Forgejo and `https://ci.lab.test:8443`. Sign in through
+`./browser.sh` opens Forgejo, OpenBao and `https://ci.lab.test:8443`. Sign in through
 Forgejo as `lab-admin`. Only enable trusted repositories on this shared VM.
 The agent runs one workflow at a time.
 
@@ -143,9 +149,9 @@ kubectl --kubeconfig .secrets/kubeconfig get nodes
 ```
 
 The script checks tools, routes and libvirt before creating anything. It
-refuses to overwrite an existing lab. It builds the router and Forgejo images,
+refuses to overwrite an existing lab. It builds the router, Forgejo and OpenBao images,
 provisions the VMs with Terraform, checks management DNS from the host and starts
-Forgejo and Crow CI before installing Talos, Cilium and Argo CD.
+Forgejo, Crow CI and OpenBao before installing Talos, Cilium and Argo CD.
 Deployment finishes when all nine nodes are ready and prints the URL of the first
 deployment pull request.
 
@@ -180,10 +186,10 @@ truncate -s 20G .cache/images.img
 chmod 700 .secrets
 ssh-keygen -t ed25519 -f .secrets/k8s-lab -C k8s-lab
 mv .secrets/k8s-lab.pub infrastructure/router/admin.pub
-cp infrastructure/router/admin.pub infrastructure/git/admin.pub
+cp infrastructure/router/admin.pub infrastructure/management/admin.pub
 step certificate create "k8s-lab root CA" .secrets/root-ca.crt .secrets/root-ca.key \
   --profile root-ca --not-after 87600h --no-password --insecure
-cp .secrets/root-ca.crt infrastructure/git/root-ca.crt
+cp .secrets/root-ca.crt infrastructure/management/root-ca.crt
 terraform -chdir=infrastructure/terraform init
 ```
 
@@ -209,8 +215,10 @@ per zone.
 cat infrastructure/router/dhcp-hosts.json infrastructure/router/control-planes.json
 nix build path:./infrastructure/router#nixosConfigurations.router.config.system.build.images.qemu \
   --out-link infrastructure/terraform/images/router
-nix build path:./infrastructure/git#nixosConfigurations.git.config.system.build.images.qemu \
-  --out-link infrastructure/terraform/images/git
+for name in git identity; do
+  nix build path:./infrastructure/management#nixosConfigurations.$name.config.system.build.images.qemu \
+    --out-link infrastructure/terraform/images/$name
+done
 ```
 
 ### 4. Deploy and verify
@@ -265,13 +273,13 @@ ssh -i .secrets/k8s-lab -o UserKnownHostsFile=.secrets/known_hosts root@192.168.
 
 Sign in with the printed password and add `infrastructure/router/admin.pub` as an
 SSH key in the user settings. Use the current Forgejo password to register
-Crow and start its server and agent.
+Crow and start its server and agent. Then start OpenBao.
 
 ```bash
 read -rsp 'Forgejo password: ' password
 (umask 077 && printf '%s\n' "$password" > .secrets/forgejo-admin-password)
 unset password
-python3 -c 'import deploy; deploy.start_crow_server(); deploy.start_crow_agent()'
+python3 -c 'import deploy; deploy.start_crow_server(); deploy.start_crow_agent(); deploy.start_openbao()'
 ```
 
 ### 5. Reach the Talos nodes
