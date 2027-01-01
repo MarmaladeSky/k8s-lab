@@ -53,6 +53,10 @@ in
       };
       "repository.pull-request".DEFAULT_MERGE_STYLE = "squash";
       service.DISABLE_REGISTRATION = true;
+      oauth2_client = {
+        ENABLE_AUTO_REGISTRATION = true;
+        ACCOUNT_LINKING = "auto";
+      };
       session.COOKIE_SECURE = true;
       webhook.ALLOWED_HOST_LIST = "ci.lab.test";
     };

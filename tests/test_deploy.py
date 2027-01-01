@@ -45,6 +45,8 @@ class DeploymentTests(unittest.TestCase):
         self.fail_apply = False
         self.oauth = {"client_id": "test-client", "client_secret": "test-oauth-secret"}
         self.crow_config = 'window.CROW_CSRF = "test-csrf";'
+        self.openbao_client = {"client_id": "forgejo-id", "client_secret": "test-openbao-secret"}
+        self.source_redirect = "https://git.lab.test/admin/auths"
         self.ci_status = "success"
         self.tokens = {"lab-admin": "test-package-token", "gitops-bot": "test-gitops-token"}
         self.pull_request = {
@@ -90,6 +92,8 @@ class DeploymentTests(unittest.TestCase):
                 "https://git.lab.test/login/oauth/authorize?client_id=test-client"
                 "&state=test-state&redirect_uri=https%3A%2F%2Fci.lab.test%3A8443%2Fauthorize"
             )
+        elif args[0] == "curl" and args[-1].endswith("/admin/auths/new"):
+            result = self.source_redirect
         elif args[0] == "curl" and args[-1].endswith("/web-config.js"):
             result = self.crow_config
         elif args[0] == "curl" and args[-1].endswith("/repos?forge_remote_id=42"):
@@ -111,6 +115,8 @@ class DeploymentTests(unittest.TestCase):
             result = self.served_page
         elif args[0] == "ssh" and args[-1].startswith("bao operator init "):
             result = '{"root_token": "test-root-token"}'
+        elif args[0] == "ssh" and args[-1].endswith("identity/oidc/client/forgejo"):
+            result = json.dumps({"data": self.openbao_client})
         elif args[0] == "ssh-keygen":
             if "-y" in args:
                 result = "derived public key"
@@ -227,6 +233,7 @@ class DeploymentTests(unittest.TestCase):
             "start_openbao",
             "generate_talos_config",
             "setup_access",
+            "connect_forgejo_to_openbao",
             "install_talos",
             "bootstrap_kubernetes",
             "install_cilium",
@@ -393,6 +400,17 @@ class DeploymentTests(unittest.TestCase):
         )
         for token in ("test-admin-token", "test-root-token"):
             self.assertNotIn(token, str(self.commands))
+
+    def test_forgejo_gets_the_openbao_client_secret_only_through_stdin(self):
+        self.lab.deploy(yes=True)
+        self.assertIn("oauth2_secret=test-openbao-secret", str(self.inputs))
+        self.assertNotIn("test-openbao-secret", str(self.commands))
+
+    def test_refused_sign_in_source_stops_before_talos(self):
+        self.source_redirect = ""
+        with self.assertRaisesRegex(RuntimeError, "sign-in source"):
+            self.lab.deploy(yes=True)
+        self.ssh.assert_not_called()
 
     def test_access_gets_only_the_public_signing_key(self):
         self.lab.deploy(yes=True)

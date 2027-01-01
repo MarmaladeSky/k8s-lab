@@ -113,6 +113,7 @@ def deploy(yes):
     start_openbao()
     generate_talos_config(topology)
     setup_access()
+    connect_forgejo_to_openbao()
     with ssh_tunnel(topology):
         install_talos(topology)
         bootstrap_kubernetes(topology)
@@ -464,6 +465,42 @@ def forgejo_write(path, body, method="POST"):
     )
 
 
+@contextmanager
+def forgejo_session():
+    """Sign in to the Forgejo website and yield a curl command that stays signed in."""
+    with tempfile.TemporaryDirectory(dir=SECRETS) as folder:
+        cookies = Path(folder) / "cookies"
+        session = (
+            "curl",
+            "-q",
+            "-fsS",
+            "--max-time",
+            "60",
+            "--proto",
+            "=https",
+            "--cacert",
+            ROOT_CA,
+            "--resolve",
+            f"{GIT_NAME}:443:{GIT_IP}",
+            "--resolve",
+            f"{CI_NAME}:8443:{GIT_IP}",
+            "--cookie",
+            cookies,
+            "--cookie-jar",
+            cookies,
+        )
+        output(
+            *session,
+            "--data-binary",
+            "@-",
+            f"https://{GIT_NAME}/user/login",
+            input=urlencode(
+                {"user_name": FORGEJO_ADMIN, "password": forgejo_password()}
+            ),
+        )
+        yield session
+
+
 def create_forgejo_token(user, name, scopes, **options):
     result = forgejo_write(
         f"/api/v1/users/{user}/tokens", {"name": name, "scopes": scopes, **options}
@@ -642,37 +679,7 @@ def enable_crow_repository(repo_id, crow_secrets):
     """Crow registers the webhook with the repository owner's Forgejo OAuth session."""
     print("Enabling nginx-example in Crow CI")
     git_url = f"https://{GIT_NAME}"
-    with tempfile.TemporaryDirectory(dir=SECRETS) as folder:
-        cookies = Path(folder) / "cookies"
-        session = (
-            "curl",
-            "-q",
-            "-fsS",
-            "--max-time",
-            "60",
-            "--proto",
-            "=https",
-            "--cacert",
-            ROOT_CA,
-            "--resolve",
-            f"{GIT_NAME}:443:{GIT_IP}",
-            "--resolve",
-            f"{CI_NAME}:8443:{GIT_IP}",
-            "--cookie",
-            cookies,
-            "--cookie-jar",
-            cookies,
-        )
-        output(
-            *session,
-            "--data-binary",
-            "@-",
-            f"{git_url}/user/login",
-            input=urlencode(
-                {"user_name": FORGEJO_ADMIN, "password": forgejo_password()}
-            ),
-        )
-
+    with forgejo_session() as session:
         # Forgejo redirects straight back to Crow if consent was already given.
         destination = output(
             *session,
@@ -827,6 +834,18 @@ def start_openbao():
     OPENBAO_INIT.write_text(credentials + "\n")
 
 
+def openbao(command, value=""):
+    """Run a bao command as root on the identity VM."""
+    token = json.loads(OPENBAO_INIT.read_text())["root_token"]
+    return output(
+        *SSH,
+        f"root@{IDENTITY_IP}",
+        "read -r VAULT_TOKEN && export VAULT_TOKEN"
+        f" VAULT_ADDR=https://{SECRETS_NAME} && bao {command}",
+        input=f"{token}\n{value}",
+    )
+
+
 def setup_access():
     create_repository("access")
     contents = read_files(ACCESS, ACCESS_FILES)
@@ -846,16 +865,43 @@ def setup_access():
     )
 
 
+def connect_forgejo_to_openbao():
+    """Let people sign in to the Forgejo website with their OpenBao token."""
+    print("Connecting Forgejo to OpenBao")
+    client = json.loads(openbao("read -format=json identity/oidc/client/forgejo"))["data"]
+    source = {
+        "type": "6",
+        "name": "OpenBao",
+        "is_active": "on",
+        "oauth2_provider": "openidConnect",
+        "oauth2_key": client["client_id"],
+        "oauth2_secret": client["client_secret"],
+        "oauth2_scopes": "profile",
+        "open_id_connect_auto_discovery_url": (
+            f"https://{SECRETS_NAME}/v1/identity/oidc/provider/lab"
+            "/.well-known/openid-configuration"
+        ),
+    }
+    with forgejo_session() as session:
+        destination = output(
+            *session,
+            "--output",
+            "/dev/null",
+            "--write-out",
+            "%{redirect_url}",
+            "--data-binary",
+            "@-",
+            f"https://{GIT_NAME}/admin/auths/new",
+            input=urlencode(source),
+        )
+    if destination != f"https://{GIT_NAME}/admin/auths":
+        raise RuntimeError("Forgejo did not accept OpenBao as a sign-in source")
+
+
 def store_example_secret():
     """Give the Nginx example a secret to read through External Secrets."""
-    openbao_token = json.loads(OPENBAO_INIT.read_text())["root_token"]
-    run(
-        *SSH,
-        f"root@{IDENTITY_IP}",
-        "read -r VAULT_TOKEN && export VAULT_TOKEN &&"
-        f" bao kv put -address=https://{SECRETS_NAME} -mount=secret"
-        " apps/nginx/example password=- >/dev/null",
-        input=f"{openbao_token}\n{secrets.token_urlsafe(32)}",
+    openbao(
+        "kv put -mount=secret apps/nginx/example password=-", secrets.token_urlsafe(32)
     )
 
 

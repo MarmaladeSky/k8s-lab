@@ -35,7 +35,8 @@ data "vault_auth_backend" "token" {
 resource "vault_identity_entity" "person" {
   for_each = local.people
 
-  name = each.key
+  name     = each.key
+  metadata = { email = "${each.key}@lab.test" }
 }
 
 resource "vault_identity_entity_alias" "person" {
@@ -97,6 +98,23 @@ resource "vault_identity_oidc_role" "kubernetes" {
   client_id = "kubernetes"
   ttl       = 300
   template  = "{\"username\": {{identity.entity.name}}, \"groups\": {{identity.entity.groups.names}}}"
+}
+
+resource "vault_identity_oidc_scope" "profile" {
+  name     = "profile"
+  template = "{\"nickname\": {{identity.entity.name}}, \"email\": {{identity.entity.metadata.email}}}"
+}
+
+resource "vault_identity_oidc_client" "forgejo" {
+  name          = "forgejo"
+  redirect_uris = ["https://git.lab.test/user/oauth2/OpenBao/callback"]
+  assignments   = ["allow_all"]
+}
+
+resource "vault_identity_oidc_provider" "lab" {
+  name               = "lab"
+  allowed_client_ids = [vault_identity_oidc_client.forgejo.client_id]
+  scopes_supported   = [vault_identity_oidc_scope.profile.name]
 }
 
 resource "vault_jwt_auth_backend" "kubernetes" {

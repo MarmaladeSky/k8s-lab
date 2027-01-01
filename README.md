@@ -84,6 +84,9 @@ Sign in with the SSH key. The command prints a token for one hour.
 ssh -T -i <private key> token@192.168.100.11
 ```
 
+To sign in to the Forgejo website, choose OpenBao on the sign-in page and paste the token.
+`lab-admin` uses its password.
+
 The same key works for Git in Forgejo. Everyone can open a pull request in any
 repository with a push. Pushing again with the same topic updates it.
 
