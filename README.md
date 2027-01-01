@@ -91,6 +91,16 @@ repository with a push. Pushing again with the same topic updates it.
 git push origin HEAD:refs/for/master -o topic=my-change -o title='My change'
 ```
 
+`tea` signs requests to the Forgejo API with the same key, if it is Ed25519 or RSA. Take
+`root-ca.crt` from `lab-admin/gitops`.
+
+```bash
+export SSL_CERT_FILE=root-ca.crt
+tea login add --name lab --url https://192.168.100.10 --ssh-key <private key> \
+  --ssh-agent-key "$(ssh-keygen -lf <private key> | cut -d' ' -f2)"
+tea pr list --login lab --repo lab-admin/gitops --fields index,title,ci
+```
+
 Members of `developers` can read the `nginx` namespace in Kubernetes, except secrets.
 Take `kubeconfig.json` from `lab-admin/gitops` and tell `kubectl` to get its
 five-minute tokens with the SSH key.
@@ -306,7 +316,7 @@ Exit SSH. Sign the Forgejo certificate, start Forgejo and create the administrat
 ```bash
 step certificate create git.lab.test .secrets/git.crt .secrets/git.key \
   --ca .secrets/root-ca.crt --ca-key .secrets/root-ca.key --bundle \
-  --not-after 8760h --no-password --insecure
+  --san git.lab.test --san 192.168.100.10 --not-after 8760h --no-password --insecure
 cat .secrets/git.key .secrets/git.crt \
   | ssh -i .secrets/k8s-lab -o UserKnownHostsFile=.secrets/known_hosts root@192.168.100.10 \
     'umask 077 && cd /var/lib/forgejo && cat > tls.pem && chown forgejo:forgejo tls.pem && systemctl start forgejo'

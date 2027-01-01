@@ -382,13 +382,13 @@ def start_forgejo():
         host,
         "umask 077 && cd /var/lib/forgejo && cat > tls.pem"
         " && chown forgejo:forgejo tls.pem && systemctl start forgejo",
-        input=sign_certificate(GIT_NAME),
+        input=sign_certificate(GIT_NAME, GIT_IP),
     )
     wait_for("Forgejo", *forgejo_request("/api/healthz"))
     create_forgejo_admin(host)
 
 
-def sign_certificate(name):
+def sign_certificate(name, ip):
     """Return the private key and certificate chain in one PEM document."""
     with tempfile.TemporaryDirectory(dir=SECRETS) as folder:
         certificate = Path(folder) / "tls.crt"
@@ -404,6 +404,10 @@ def sign_certificate(name):
             "--ca-key",
             ROOT_CA_KEY,
             "--bundle",
+            "--san",
+            name,
+            "--san",
+            ip,
         )
         return key.read_text() + certificate.read_text()
 
@@ -518,6 +522,7 @@ def setup_gitops_repository():
     create_repository("gitops")
     contents = read_files(GITOPS, GITOPS_FILES)
     contents["kubeconfig.json"] = public_kubeconfig().encode()
+    contents["root-ca.crt"] = ROOT_CA.read_bytes()
     commit_files(GITOPS_API, contents, "Deploy the public Nginx image")
     protect_master(GITOPS_API)
 
@@ -595,7 +600,7 @@ def start_crow_server():
         "umask 077 && install -d -m 750 -g haproxy /var/lib/crow"
         " && cd /var/lib/crow && cat > tls.pem && chown haproxy:haproxy tls.pem"
         " && systemctl start haproxy",
-        input=sign_certificate(CI_NAME),
+        input=sign_certificate(CI_NAME, GIT_IP),
     )
     run(
         *SSH,
@@ -811,7 +816,7 @@ def start_openbao():
         *SSH,
         host,
         "umask 077 && cat > /var/lib/openbao.pem && systemctl start openbao",
-        input=sign_certificate(SECRETS_NAME),
+        input=sign_certificate(SECRETS_NAME, IDENTITY_IP),
     )
     credentials = output(
         *SSH,

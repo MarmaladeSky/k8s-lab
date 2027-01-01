@@ -374,7 +374,7 @@ class DeploymentTests(unittest.TestCase):
             ["access", "gitops", "nginx-example"],
         )
         self.assertFalse(any(cmd[0] == "git" for cmd in self.commands))
-        gitops_files = (*lab.GITOPS_FILES, "kubeconfig.json")
+        gitops_files = (*lab.GITOPS_FILES, "kubeconfig.json", "root-ca.crt")
         access_files = (*lab.ACCESS_FILES, "resources/openbao/kubernetes.pem")
         for name, files in (("access", access_files), ("gitops", gitops_files)):
             [commit] = self.json_posts[f"{api}/repos/lab-admin/{name}/contents"]
