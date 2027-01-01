@@ -69,18 +69,19 @@ Each phase has a check that can be performed entirely inside the lab. The
   Grafana to OpenBao as they come online. Manage people and groups in an `access`
   repository applied by Terraform. Use External Secrets for workload credentials.
   Test a developer agent with only an SSH key, remove it and rotate a test secret.
-- [ ] **5. Data services.** Add worker data disks. Deliver OpenEBS,
-  CloudNativePG and `pg-blue` through Argo CD with manual sync. Configure
-  backups and run a PostgreSQL point-in-time restore.
+- [ ] **5. Data services.** Add a SeaweedFS VM for S3 storage and worker data
+  disks. Deliver OpenEBS, CloudNativePG with `pg-blue` and a small Valkey
+  cluster through Argo CD with manual sync. Back up PostgreSQL to S3 and run a
+  point-in-time restore.
 - [ ] **6. Application networking.** Add Cilium Gateway API, TLS and network
   policies. Reach `app.lab.test` from the host and verify that the database
   remains private.
 - [ ] **7. Observability.** Collect metrics, logs and traces. Verify that a
   failed application probe triggers a local notification and that historical
   data remains accessible during a cluster outage.
-- [ ] **8. Application platform.** Add Valkey, RabbitMQ and OpenSearch as the
-  example services need them. Follow one request through an API, a background
-  job and PostgreSQL.
+- [ ] **8. Application platform.** Add RabbitMQ and OpenSearch as the example
+  services need them. Follow one request through an API, a background job and
+  PostgreSQL.
 - [ ] **9. Organization tools.** Add messaging, documentation and project
   tracking. Exercise onboarding and access removal with a test employee.
 - [ ] **10. Resilience.** Run the [recovery exercises](#recovery-exercises) and
