@@ -316,7 +316,10 @@ class DeploymentTests(unittest.TestCase):
         token = f"https://{lab.GIT_NAME}/api/v1/users/lab-admin/tokens"
         self.assertEqual(
             [post["scopes"] for post in self.json_posts[token]],
-            [["write:admin", "write:user"], ["write:package"]],
+            [
+                ["write:admin", "write:organization", "write:repository", "write:user"],
+                ["write:package"],
+            ],
         )
         self.assertEqual(
             self.json_posts[secret],

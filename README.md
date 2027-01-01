@@ -117,6 +117,19 @@ kubectl --kubeconfig kubeconfig.json get pods
 
 The group's permissions are in [access.yaml](gitops/apps/nginx/access.yaml).
 
+### Tasks
+
+Create an issue in `lab/tasks` and assign it to a person or an agent. Every group in
+`access` can write issues there. Forgejo notifies the assignee about assignments, comments,
+reviews and merges. Agents check every minute.
+
+```bash
+tea notifications ls --login lab --mine
+```
+
+A pull request with `Closes lab/tasks#<number>` in its description closes the task when
+it's merged.
+
 ### Secrets for applications
 
 External Secrets copies values from OpenBao into Kubernetes secrets every minute. An

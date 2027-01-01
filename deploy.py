@@ -853,7 +853,9 @@ def setup_access():
     commit_files(ACCESS_API, contents, "Define groups and their permissions")
     protect_master(ACCESS_API)
     forgejo_token = create_forgejo_token(
-        FORGEJO_ADMIN, "access", ["write:admin", "write:user"]
+        FORGEJO_ADMIN,
+        "access",
+        ["write:admin", "write:organization", "write:repository", "write:user"],
     )
     openbao_token = json.loads(OPENBAO_INIT.read_text())["root_token"]
     print("Applying the access repository")

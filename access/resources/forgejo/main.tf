@@ -13,6 +13,11 @@ locals {
     for file in fileset("${path.root}/../../people", "*.pub") :
     trimsuffix(file, ".pub") => regex("^\\S+ \\S+", file("${path.root}/../../people/${file}"))
   }
+
+  groups = {
+    for file in fileset("${path.root}/../../groups", "*.yaml") :
+    trimsuffix(file, ".yaml") => yamldecode(file("${path.root}/../../groups/${file}"))
+  }
 }
 
 resource "gitea_user" "person" {
@@ -35,4 +40,30 @@ resource "gitea_public_key" "person" {
   title    = "access"
   username = gitea_user.person[each.key].username
   key      = each.value
+}
+
+resource "gitea_org" "lab" {
+  name = "lab"
+}
+
+resource "gitea_repository" "tasks" {
+  username = gitea_org.lab.name
+  name     = "tasks"
+}
+
+resource "gitea_team" "group" {
+  for_each = local.groups
+
+  name         = each.key
+  organisation = gitea_org.lab.name
+  permission   = "write"
+  units        = "repo.issues"
+  repositories = [gitea_repository.tasks.name]
+}
+
+resource "gitea_team_members" "group" {
+  for_each = local.groups
+
+  team_id = gitea_team.group[each.key].id
+  members = [for name in setintersection(each.value, keys(local.people)) : gitea_user.person[name].username]
 }
