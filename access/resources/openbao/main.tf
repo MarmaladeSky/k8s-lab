@@ -85,3 +85,16 @@ resource "vault_mount" "secret" {
   path = "secret"
   type = "kv-v2"
 }
+
+resource "vault_identity_oidc_key" "lab" {
+  name               = "lab"
+  allowed_client_ids = ["kubernetes"]
+}
+
+resource "vault_identity_oidc_role" "kubernetes" {
+  name      = "kubernetes"
+  key       = vault_identity_oidc_key.lab.name
+  client_id = "kubernetes"
+  ttl       = 300
+  template  = "{\"username\": {{identity.entity.name}}, \"groups\": {{identity.entity.groups.names}}}"
+}

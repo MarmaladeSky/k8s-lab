@@ -5,3 +5,7 @@ path "secret/data/dev/*" {
 path "secret/metadata/dev/*" {
   capabilities = ["read", "list"]
 }
+
+path "identity/oidc/token/kubernetes" {
+  capabilities = ["read"]
+}

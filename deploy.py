@@ -60,6 +60,7 @@ GITOPS_BOT = "gitops-bot"
 GITOPS = ROOT / "gitops"
 GITOPS_API = f"/api/v1/repos/{FORGEJO_ADMIN}/gitops"
 NGINX_MANIFEST = "apps/nginx/nginx.yaml"
+GITOPS_FILES = (NGINX_MANIFEST, "apps/nginx/access.yaml")
 EXAMPLE = ROOT / "nginx-example"
 EXAMPLE_API = f"/api/v1/repos/{FORGEJO_ADMIN}/nginx-example"
 MANAGEMENT_DNS = "192.168.100.1"
@@ -474,15 +475,19 @@ def create_repository(name):
     return json.loads(repo)["id"]
 
 
-def commit_files(api, source, names, message):
+def read_files(source, names):
+    return {name: (source / name).read_bytes() for name in names}
+
+
+def commit_files(api, contents, message):
     """Submit all files in one push and return the commit ID."""
     files = [
         {
             "operation": "create",
             "path": name,
-            "content": base64.b64encode((source / name).read_bytes()).decode(),
+            "content": base64.b64encode(content).decode(),
         }
-        for name in names
+        for name, content in contents.items()
     ]
     result = forgejo_write(
         f"{api}/contents", {"branch": "master", "message": message, "files": files}
@@ -508,8 +513,25 @@ def protect_master(api):
 
 def setup_gitops_repository():
     create_repository("gitops")
-    commit_files(GITOPS_API, GITOPS, (NGINX_MANIFEST,), "Deploy the public Nginx image")
+    contents = read_files(GITOPS, GITOPS_FILES)
+    contents["kubeconfig.json"] = public_kubeconfig().encode()
+    commit_files(GITOPS_API, contents, "Deploy the public Nginx image")
     protect_master(GITOPS_API)
+
+
+def public_kubeconfig():
+    """Return the cluster's address and certificate without any credentials."""
+    admin = json.loads(output(*KUBECTL, "config", "view", "--raw", "--output=json"))
+    clusters = admin["clusters"]
+    context = {"cluster": clusters[0]["name"], "user": "lab", "namespace": "nginx"}
+    config = {
+        "apiVersion": "v1",
+        "kind": "Config",
+        "clusters": clusters,
+        "contexts": [{"name": "lab", "context": context}],
+        "current-context": "lab",
+    }
+    return json.dumps(config, indent=2) + "\n"
 
 
 def setup_gitops_bot():
@@ -721,8 +743,7 @@ def setup_nginx_example(gitops_token):
     # The webhook has to exist before the first push.
     commit = commit_files(
         EXAMPLE_API,
-        EXAMPLE,
-        ("index.html", "Dockerfile", ".crow.yml"),
+        read_files(EXAMPLE, ("index.html", "Dockerfile", ".crow.yml")),
         "Serve the lab map with Nginx",
     )
     wait_for_example_ci(commit)
@@ -800,7 +821,8 @@ def start_openbao():
 
 def setup_access():
     create_repository("access")
-    commit_files(ACCESS_API, ACCESS, ACCESS_FILES, "Define groups and their permissions")
+    contents = read_files(ACCESS, ACCESS_FILES)
+    commit_files(ACCESS_API, contents, "Define groups and their permissions")
     protect_master(ACCESS_API)
     forgejo_token = create_forgejo_token(
         FORGEJO_ADMIN, "access", ["write:admin", "write:user"]
@@ -847,6 +869,8 @@ def generate_talos_config(topology):
         trusted_roots,
         "--config-patch-control-plane",
         "@cluster/talos/patches/kube-proxy.yaml",
+        "--config-patch-control-plane",
+        "@cluster/talos/patches/authentication.yaml",
         "--config-patch-control-plane",
         f"machine: {{certSANs: [{endpoint}]}}",
     )

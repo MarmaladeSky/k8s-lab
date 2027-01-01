@@ -298,7 +298,7 @@
     node('git', small ? 388 : 994, small ? 54 : 50, 'mint', 'server', 'lab-git', '192.168.100.10',
       'lab-git runs Forgejo, Crow, Docker and Zot on the management network. The host can reach it directly without passing through the router.', 240, small ? 52 : 60);
     node('identity', small ? 388 : 994, small ? 118 : 122, 'mint', 'server', 'lab-identity', '192.168.100.11',
-      'lab-identity runs OpenBao, the secrets server, at secrets.lab.test. The Kubernetes zones cannot reach it yet.', 240, small ? 52 : 60);
+      'lab-identity runs OpenBao, the secrets server, at secrets.lab.test. Kubernetes accepts sign-ins that it has signed.', 240, small ? 52 : 60);
     edge('host', 'git', 'mint', small ? 'M166 70V48Q166 32 182 32H492Q508 32 508 48V51' : 'M166 70V48Q166 32 182 32H1108Q1114 32 1114 38V47',
       'The host connects directly from 192.168.100.2 on br-lab-mgmt. SSH, Git and the Crow web interface use this path.', 'Direct · lab-mgmt', small ? 337 : 640, 22);
     edge('host', 'identity', 'mint', small ? 'M286 140H385' : 'M166 70V48Q166 32 182 32H1240Q1256 32 1256 48V136Q1256 152 1240 152H1237',
@@ -306,9 +306,9 @@
     edge('host', 'router', 'gold', small ? 'M166 150V190Q166 206 182 206H258Q274 206 274 222V227' : 'M286 110H517',
       'On lab-wan, the host is 192.168.200.1 and the router is 192.168.200.2. SSH uses TCP 22 and the Kubernetes API uses TCP 6443.', 'lab-wan', small ? 228 : 403, small ? 194 : 97);
     edge('router', 'git', 'gold', small ? 'M454 270H642Q658 270 658 254V96Q658 80 642 80H631' : 'M760 85H991',
-      'The router is 192.168.100.1 on lab-mgmt. Kubernetes zones can reach management only at lab-git, on TCP 443 for Forgejo and TCP 5000 for Zot.', 'lab-mgmt', small ? 556 : 877, small ? 258 : 73);
+      'The router is 192.168.100.1 on lab-mgmt. Kubernetes zones can reach lab-git only on TCP 443 for Forgejo and TCP 5000 for Zot.', 'lab-mgmt', small ? 556 : 877, small ? 258 : 73);
     edge('router', 'identity', 'gold', small ? 'M394 230V222Q394 206 410 206H492Q508 206 508 190V173' : 'M760 140H991',
-      'The router provides DNS, time and outbound NAT to lab-identity. It blocks access from the Kubernetes zones.');
+      'The router provides DNS, time and outbound NAT to lab-identity. It lets the Kubernetes zones reach OpenBao on TCP 443.');
 
     for (let zone = 0; zone < 3; zone++) {
       const id = ['az-a', 'az-b', 'az-c'][zone];

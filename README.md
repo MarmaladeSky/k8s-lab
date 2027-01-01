@@ -91,6 +91,19 @@ repository with a push. Pushing again with the same topic updates it.
 git push origin HEAD:refs/for/master -o topic=my-change -o title='My change'
 ```
 
+Members of `developers` can read the `nginx` namespace in Kubernetes, except secrets.
+Take `kubeconfig.json` from `lab-admin/gitops` and tell `kubectl` to get its
+five-minute tokens with the SSH key.
+
+```bash
+kubectl config --kubeconfig kubeconfig.json set-credentials lab \
+  --exec-api-version client.authentication.k8s.io/v1 --exec-interactive-mode Never \
+  --exec-command ssh --exec-arg=-T,-i,<private key>,token@192.168.100.11,kubernetes
+kubectl --kubeconfig kubeconfig.json get pods
+```
+
+The group's permissions are in [access.yaml](gitops/apps/nginx/access.yaml).
+
 ## Crow CI
 
 The Forgejo VM (4 vCPUs, 6 GiB RAM) also runs Crow and one Docker agent.
@@ -340,6 +353,7 @@ talosctl gen config k8s-lab https://192.168.200.2:6443 \
   --config-patch @cluster/talos/patches/registries.yaml \
   --config-patch "$(jq -Rsc -f cluster/talos/patches/trusted-roots.jq .secrets/root-ca.crt)" \
   --config-patch-control-plane @cluster/talos/patches/kube-proxy.yaml \
+  --config-patch-control-plane @cluster/talos/patches/authentication.yaml \
   --config-patch-control-plane 'machine: {certSANs: [127.168.101.10]}'
 ```
 
