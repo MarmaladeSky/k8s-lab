@@ -51,6 +51,7 @@ FORGEJO_ADMIN = "lab-admin"
 ACCESS = ROOT / "access"
 ACCESS_FILES = (
     "groups/developers.yaml",
+    "resources/forgejo/main.tf",
     "resources/openbao/main.tf",
     "resources/openbao/policies/developers.hcl",
 )
@@ -801,12 +802,16 @@ def setup_access():
     create_repository("access")
     commit_files(ACCESS_API, ACCESS, ACCESS_FILES, "Define groups and their permissions")
     protect_master(ACCESS_API)
+    forgejo_token = create_forgejo_token(
+        FORGEJO_ADMIN, "access", ["write:admin", "write:user"]
+    )
+    openbao_token = json.loads(OPENBAO_INIT.read_text())["root_token"]
     print("Applying the access repository")
     run(
         *SSH,
         f"root@{IDENTITY_IP}",
-        "umask 077 && cat > /var/lib/access-token && systemctl start access",
-        input=json.loads(OPENBAO_INIT.read_text())["root_token"],
+        "umask 077 && cat > /var/lib/access.env && systemctl start access",
+        input=f"GITEA_TOKEN={forgejo_token}\nVAULT_TOKEN={openbao_token}\n",
     )
 
 

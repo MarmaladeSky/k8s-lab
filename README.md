@@ -75,13 +75,20 @@ the VM applies `master` with Terraform every minute. Only `lab-admin` can merge.
 - **Add.** Put the public SSH key in `people/<name>.pub` and list the name in
   `groups/developers.yaml`.
 - **Remove.** Delete the key and the name. OpenBao then refuses the person and any
-  token issued to them.
+  token issued to them, and their Forgejo account is deleted.
 - **Change permissions.** Edit the group's policy in `resources/openbao/policies/`.
 
 Sign in with the SSH key. The command prints a token for one hour.
 
 ```bash
 ssh -T -i <private key> token@192.168.100.11
+```
+
+The same key works for Git in Forgejo. Everyone can open a pull request in any
+repository with a push. Pushing again with the same topic updates it.
+
+```bash
+git push origin HEAD:refs/for/master -o topic=my-change -o title='My change'
 ```
 
 ## Crow CI

@@ -3,7 +3,7 @@ let
   tls = "/var/lib/openbao.pem";
   credential = "/run/credentials/openbao.service/tls.pem";
 
-  accessToken = "/var/lib/access-token";
+  accessTokens = "/var/lib/access.env";
   people = "/var/lib/access/repository/people";
   issuer = "/var/lib/access/issuer";
   address = "https://secrets.lab.test";
@@ -79,25 +79,30 @@ in
     description = "Apply the access repository";
     startAt = "minutely";
     after = [ "openbao.service" ];
-    unitConfig.ConditionPathExists = accessToken;
+    unitConfig.ConditionPathExists = accessTokens;
     path = [
       pkgs.gitMinimal
       pkgs.openbao
-      (pkgs.terraform.withPlugins (plugins: [ plugins.hashicorp_vault ]))
+      (pkgs.terraform.withPlugins (plugins: [
+        plugins.go-gitea_gitea
+        plugins.hashicorp_vault
+      ]))
     ];
-    environment.VAULT_ADDR = address;
+    environment = {
+      GITEA_BASE_URL = "https://git.lab.test";
+      VAULT_ADDR = address;
+    };
     serviceConfig = {
       Type = "oneshot";
       TimeoutStartSec = "2min";
       User = "access";
-      LoadCredential = "token:${accessToken}";
+      EnvironmentFile = accessTokens;
       WorkingDirectory = "/var/lib/access";
       StateDirectory = "access";
       StateDirectoryMode = "0750";
       UMask = "0027";
     };
     script = ''
-      export VAULT_TOKEN=$(<"$CREDENTIALS_DIRECTORY/token")
       bao token create -orphan -policy=issue-tokens -ttl=5m -field=token > issuer.new
       mv issuer.new ${issuer}
 
@@ -106,13 +111,17 @@ in
       git -C repository reset --quiet --hard origin/master
 
       umask 077
+      result=0
       for folder in repository/resources/*; do
         state=$STATE_DIRECTORY/$(basename "$folder").tfstate
-        terraform -chdir="$folder" init -input=false -no-color -backend-config="path=$state"
-        terraform -chdir="$folder" apply -input=false -no-color -auto-approve
+        terraform -chdir="$folder" init -input=false -no-color -backend-config="path=$state" &&
+          terraform -chdir="$folder" apply -input=false -no-color -auto-approve || result=1
       done
+      exit $result
     '';
   };
+
+  systemd.timers.access.timerConfig.AccuracySec = "1s";
 
   # The key alone identifies the person, and every connection only prints a token.
   services.openssh.extraConfig = ''

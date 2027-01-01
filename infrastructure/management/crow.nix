@@ -154,6 +154,7 @@ in
         CROW_FORGEJO_URL = "https://git.lab.test";
         CROW_ADMIN = "lab-admin";
         CROW_OPEN = "false";
+        CROW_DEFAULT_APPROVAL_MODE = "none";
         CROW_PLUGINS_PRIVILEGED = "";
         CROW_DISABLE_VERSION_CHECK = "true";
       };

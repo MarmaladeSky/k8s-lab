@@ -14,6 +14,7 @@ let
       address = "0.0.0.0";
       port = "5000";
       compat = [ "docker2s2" ];
+      accessControl.repositories."**".anonymousPolicy = [ "read" ];
     };
     extensions.sync.registries = lib.mapAttrsToList (name: host: {
       urls = [ "https://${host}" ];

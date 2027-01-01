@@ -292,7 +292,10 @@ class DeploymentTests(unittest.TestCase):
         self.assertLess(urls.index(activate), urls.index(secret))
         self.assertLess(urls.index(secret), urls.index(contents))
         token = f"https://{lab.GIT_NAME}/api/v1/users/lab-admin/tokens"
-        self.assertEqual(self.json_posts[token][0]["scopes"], ["write:package"])
+        self.assertEqual(
+            [post["scopes"] for post in self.json_posts[token]],
+            [["write:admin", "write:user"], ["write:package"]],
+        )
         self.assertEqual(
             self.json_posts[secret],
             [
@@ -365,10 +368,14 @@ class DeploymentTests(unittest.TestCase):
                 self.assertTrue(rule[f"enable_{action}_whitelist"])
                 self.assertEqual(rule[f"{action}_whitelist_usernames"], ["lab-admin"])
 
-    def test_access_job_gets_its_token_only_through_stdin(self):
+    def test_access_job_gets_its_tokens_only_through_stdin(self):
+        self.tokens["lab-admin"] = "test-admin-token"
         self.lab.deploy(yes=True)
-        self.assertIn("test-root-token", self.inputs)
-        self.assertNotIn("test-root-token", str(self.commands))
+        self.assertIn(
+            "GITEA_TOKEN=test-admin-token\nVAULT_TOKEN=test-root-token\n", self.inputs
+        )
+        for token in ("test-admin-token", "test-root-token"):
+            self.assertNotIn(token, str(self.commands))
 
     def test_gitops_bot_reaches_only_the_gitops_repository(self):
         lab = self.lab
