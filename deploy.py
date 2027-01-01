@@ -17,6 +17,7 @@ import time
 from contextlib import contextmanager
 from ipaddress import ip_network
 from pathlib import Path
+from textwrap import dedent
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
 ROOT = Path(__file__).resolve().parent
@@ -60,7 +61,7 @@ GITOPS_BOT = "gitops-bot"
 GITOPS = ROOT / "gitops"
 GITOPS_API = f"/api/v1/repos/{FORGEJO_ADMIN}/gitops"
 NGINX_MANIFEST = "apps/nginx/nginx.yaml"
-GITOPS_FILES = (NGINX_MANIFEST, "apps/nginx/access.yaml")
+GITOPS_FILES = (NGINX_MANIFEST, "apps/nginx/access.yaml", "apps/nginx/secrets.yaml")
 EXAMPLE = ROOT / "nginx-example"
 EXAMPLE_API = f"/api/v1/repos/{FORGEJO_ADMIN}/nginx-example"
 MANAGEMENT_DNS = "192.168.100.1"
@@ -110,13 +111,15 @@ def deploy(yes):
     start_crow_server()
     start_crow_agent()
     start_openbao()
-    setup_access()
     generate_talos_config(topology)
+    setup_access()
     with ssh_tunnel(topology):
         install_talos(topology)
         bootstrap_kubernetes(topology)
     install_cilium()
     install_argocd()
+    install_external_secrets()
+    store_example_secret()
     setup_gitops_repository()
     deploy_nginx()
     gitops_token = setup_gitops_bot()
@@ -822,6 +825,7 @@ def start_openbao():
 def setup_access():
     create_repository("access")
     contents = read_files(ACCESS, ACCESS_FILES)
+    contents["resources/openbao/kubernetes.pem"] = service_account_public_key().encode()
     commit_files(ACCESS_API, contents, "Define groups and their permissions")
     protect_master(ACCESS_API)
     forgejo_token = create_forgejo_token(
@@ -834,6 +838,19 @@ def setup_access():
         f"root@{IDENTITY_IP}",
         "umask 077 && cat > /var/lib/access.env && systemctl start access",
         input=f"GITEA_TOKEN={forgejo_token}\nVAULT_TOKEN={openbao_token}\n",
+    )
+
+
+def store_example_secret():
+    """Give the Nginx example a secret to read through External Secrets."""
+    openbao_token = json.loads(OPENBAO_INIT.read_text())["root_token"]
+    run(
+        *SSH,
+        f"root@{IDENTITY_IP}",
+        "read -r VAULT_TOKEN && export VAULT_TOKEN &&"
+        f" bao kv put -address=https://{SECRETS_NAME} -mount=secret"
+        " apps/nginx/example password=- >/dev/null",
+        input=f"{openbao_token}\n{secrets.token_urlsafe(32)}",
     )
 
 
@@ -873,6 +890,18 @@ def generate_talos_config(topology):
         "@cluster/talos/patches/authentication.yaml",
         "--config-patch-control-plane",
         f"machine: {{certSANs: [{endpoint}]}}",
+    )
+
+
+def service_account_public_key():
+    """Return the key that verifies tokens signed by the cluster."""
+    private_key = re.search(
+        r" *-----BEGIN RSA PRIVATE KEY-----.*?-----END RSA PRIVATE KEY-----",
+        (SECRETS / "controlplane.yaml").read_text(),
+        re.DOTALL,
+    )
+    return output(
+        "step", "crypto", "key", "public", "/dev/stdin", input=dedent(private_key[0])
     )
 
 
@@ -1077,19 +1106,37 @@ def install_argocd():
     )
 
 
-def deploy_nginx():
-    print("Deploying the Nginx example through Argo CD")
-    run(*KUBECTL, "apply", "-f", "platform/argocd/nginx.yaml")
+def deploy_application(name):
+    print(f"Deploying {name} through Argo CD")
+    run(*KUBECTL, "apply", "-f", f"platform/argocd/{name}.yaml")
     run(
         *KUBECTL,
         "-n",
         "argocd",
         "wait",
-        "application.argoproj.io/nginx",
+        f"application.argoproj.io/{name}",
         "--for=jsonpath={.status.sync.status}=Synced",
         "--for=jsonpath={.status.health.status}=Healthy",
         "--timeout=5m",
     )
+
+
+def install_external_secrets():
+    deploy_application("external-secrets")
+    run(
+        *KUBECTL,
+        "-n",
+        "external-secrets",
+        "create",
+        "configmap",
+        "root-ca",
+        f"--from-file={ROOT_CA}",
+    )
+    run(*KUBECTL, "apply", "-f", "platform/external-secrets/store.yaml")
+
+
+def deploy_nginx():
+    deploy_application("nginx")
 
 
 # Teardown

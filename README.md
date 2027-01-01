@@ -104,6 +104,17 @@ kubectl --kubeconfig kubeconfig.json get pods
 
 The group's permissions are in [access.yaml](gitops/apps/nginx/access.yaml).
 
+### Secrets for applications
+
+External Secrets copies values from OpenBao into Kubernetes secrets every minute. An
+application can read only `secret/apps/<its namespace>/`.
+
+1. Store the value in OpenBao under `secret/apps/<namespace>/<name>`.
+2. Add a `ServiceAccount` named `secrets` and an `ExternalSecret` to the application in
+   `lab-admin/gitops`, as in [secrets.yaml](gitops/apps/nginx/secrets.yaml).
+
+Restart pods that read the secret as an environment variable to use a new value.
+
 ## Crow CI
 
 The Forgejo VM (4 vCPUs, 6 GiB RAM) also runs Crow and one Docker agent.
@@ -308,14 +319,13 @@ ssh -i .secrets/k8s-lab -o UserKnownHostsFile=.secrets/known_hosts root@192.168.
 
 Sign in with the printed password and add `infrastructure/router/admin.pub` as an
 SSH key in the user settings. Use the current Forgejo password to register
-Crow and start its server and agent. Then start OpenBao and apply
-the `access` repository.
+Crow and start its server and agent. Then start OpenBao.
 
 ```bash
 read -rsp 'Forgejo password: ' password
 (umask 077 && printf '%s\n' "$password" > .secrets/forgejo-admin-password)
 unset password
-python3 -c 'import deploy; deploy.start_crow_server(); deploy.start_crow_agent(); deploy.start_openbao(); deploy.setup_access()'
+python3 -c 'import deploy; deploy.start_crow_server(); deploy.start_crow_agent(); deploy.start_openbao()'
 ```
 
 ### 5. Reach the Talos nodes
@@ -355,6 +365,12 @@ talosctl gen config k8s-lab https://192.168.200.2:6443 \
   --config-patch-control-plane @cluster/talos/patches/kube-proxy.yaml \
   --config-patch-control-plane @cluster/talos/patches/authentication.yaml \
   --config-patch-control-plane 'machine: {certSANs: [127.168.101.10]}'
+```
+
+Create the `access` repository with the cluster's public signing key.
+
+```bash
+python3 -c 'import deploy; deploy.setup_access()'
 ```
 
 Apply the matching configuration and zone labels to each node in maintenance
@@ -410,8 +426,9 @@ k9s --kubeconfig .secrets/kubeconfig
 
 ### 9. Deploy the Nginx example with Argo CD
 
-Create the `gitops` repository, install Argo CD and deploy the public image. The last
-command creates the bot and `nginx-example`, then prints the pull request URL.
+Create the `gitops` repository, install Argo CD and External Secrets, and deploy the
+public image. The last command creates the bot and `nginx-example`, then prints the
+pull request URL.
 
 ```bash
 python3 -c 'import deploy; deploy.setup_gitops_repository()'
@@ -419,6 +436,7 @@ helm upgrade --install argocd argo-cd --repo https://argoproj.github.io/argo-hel
   --version 10.20.15 --kubeconfig .secrets/kubeconfig -n argocd --create-namespace \
   -f platform/argocd/values.yaml \
   --set-file 'configs.tls.certificates.git\.lab\.test=.secrets/root-ca.crt' --wait
+python3 -c 'import deploy; deploy.install_external_secrets(); deploy.store_example_secret()'
 kubectl --kubeconfig .secrets/kubeconfig apply -f platform/argocd/nginx.yaml
 python3 -c 'import deploy; print(deploy.verify_deployment_pr(*deploy.setup_nginx_example(deploy.setup_gitops_bot())))'
 ```

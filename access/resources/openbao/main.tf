@@ -98,3 +98,30 @@ resource "vault_identity_oidc_role" "kubernetes" {
   ttl       = 300
   template  = "{\"username\": {{identity.entity.name}}, \"groups\": {{identity.entity.groups.names}}}"
 }
+
+resource "vault_jwt_auth_backend" "kubernetes" {
+  path                   = "kubernetes"
+  jwt_validation_pubkeys = [file("${path.root}/kubernetes.pem")]
+}
+
+resource "vault_jwt_auth_backend_role" "applications" {
+  backend         = vault_jwt_auth_backend.kubernetes.path
+  role_name       = "applications"
+  role_type       = "jwt"
+  user_claim      = "sub"
+  bound_audiences = ["openbao"]
+  bound_claims    = { "/kubernetes.io/serviceaccount/name" = "secrets" }
+  claim_mappings  = { "/kubernetes.io/namespace" = "namespace" }
+  token_policies  = [vault_policy.applications.name]
+  token_ttl       = 300
+  token_max_ttl   = 300
+}
+
+resource "vault_policy" "applications" {
+  name   = "applications"
+  policy = <<-EOT
+    path "secret/data/apps/{{identity.entity.aliases.${vault_jwt_auth_backend.kubernetes.accessor}.metadata.namespace}}/*" {
+      capabilities = ["read"]
+    }
+  EOT
+}

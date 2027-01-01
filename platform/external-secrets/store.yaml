@@ -1,0 +1,25 @@
+apiVersion: external-secrets.io/v1
+kind: ClusterSecretStore
+metadata:
+  name: openbao
+spec:
+  provider:
+    vault:
+      server: https://secrets.lab.test
+      path: secret
+      version: v2
+      caProvider:
+        type: ConfigMap
+        namespace: external-secrets
+        name: root-ca
+        key: root-ca.crt
+      auth:
+        jwt:
+          path: kubernetes
+          role: applications
+          kubernetesServiceAccountToken:
+            # Without a namespace, each application signs in from its own.
+            serviceAccountRef:
+              name: secrets
+            audiences:
+              - openbao

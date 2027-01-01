@@ -34,7 +34,8 @@ class DeploymentTests(unittest.TestCase):
         manifest = self.lab.GITOPS / self.lab.NGINX_MANIFEST
         manifest.parent.mkdir(parents=True)
         manifest.write_text("image: docker.io/library/nginx:1.29-alpine\n")
-        (manifest.parent / "access.yaml").write_text("sample access.yaml\n")
+        for name in ("access.yaml", "secrets.yaml"):
+            (manifest.parent / name).write_text(f"sample {name}\n")
 
         self.commands = []
         self.inputs = []
@@ -116,6 +117,8 @@ class DeploymentTests(unittest.TestCase):
             else:
                 lab.KEY.touch()
                 lab.KEY.with_suffix(".pub").touch()
+        elif args[:4] == ("step", "crypto", "key", "public"):
+            result = "test-public-key"
         elif args[0] == "step":
             Path(args[4]).write_text(f"certificate {args[3]}\n")
             Path(args[5]).write_text(f"key {args[3]}\n")
@@ -153,6 +156,10 @@ class DeploymentTests(unittest.TestCase):
         elif args[:2] == ("talosctl", "gen"):
             for name in ("talosconfig", "controlplane.yaml", "worker.yaml"):
                 (lab.SECRETS / name).touch()
+            begin, end = (f"-----{edge} RSA PRIVATE KEY-----" for edge in ("BEGIN", "END"))
+            (lab.SECRETS / "controlplane.yaml").write_text(
+                f"    key: |\n        {begin}\n        test-signing-key\n        {end}\n"
+            )
         elif args[:3] == ("talosctl", "get", "disks"):
             result = str(self.disk_size)
         elif args[:2] == ("talosctl", "-n") and args[3] == "get":
@@ -218,12 +225,14 @@ class DeploymentTests(unittest.TestCase):
             "start_crow_server",
             "start_crow_agent",
             "start_openbao",
-            "setup_access",
             "generate_talos_config",
+            "setup_access",
             "install_talos",
             "bootstrap_kubernetes",
             "install_cilium",
             "install_argocd",
+            "install_external_secrets",
+            "store_example_secret",
             "setup_gitops_repository",
             "deploy_nginx",
             "setup_gitops_bot",
@@ -258,7 +267,7 @@ class DeploymentTests(unittest.TestCase):
             (lab.SECRETS / "browser").mkdir()
             lab.destroy(yes=True)
             self.assert_persistent_secrets()
-        subjects = [cmd[3] for cmd in self.commands if cmd[0] == "step"]
+        subjects = [cmd[3] for cmd in self.commands if cmd[:2] == ("step", "certificate")]
         self.assertEqual(subjects, ["k8s-lab root CA"] + [lab.GIT_NAME, lab.CI_NAME, lab.SECRETS_NAME] * 2)
 
     def test_crow_registration_and_credentials(self):
@@ -366,7 +375,8 @@ class DeploymentTests(unittest.TestCase):
         )
         self.assertFalse(any(cmd[0] == "git" for cmd in self.commands))
         gitops_files = (*lab.GITOPS_FILES, "kubeconfig.json")
-        for name, files in (("access", lab.ACCESS_FILES), ("gitops", gitops_files)):
+        access_files = (*lab.ACCESS_FILES, "resources/openbao/kubernetes.pem")
+        for name, files in (("access", access_files), ("gitops", gitops_files)):
             [commit] = self.json_posts[f"{api}/repos/lab-admin/{name}/contents"]
             self.assertEqual([f["path"] for f in commit["files"]], list(files))
             [rule] = self.json_posts[f"{api}/repos/lab-admin/{name}/branch_protections"]
@@ -383,6 +393,13 @@ class DeploymentTests(unittest.TestCase):
         )
         for token in ("test-admin-token", "test-root-token"):
             self.assertNotIn(token, str(self.commands))
+
+    def test_access_gets_only_the_public_signing_key(self):
+        self.lab.deploy(yes=True)
+        [commit] = self.json_posts["https://git.lab.test/api/v1/repos/lab-admin/access/contents"]
+        files = {f["path"]: base64.b64decode(f["content"]).decode() for f in commit["files"]}
+        self.assertEqual(files["resources/openbao/kubernetes.pem"], "test-public-key")
+        self.assertNotIn("test-signing-key", str(files) + str(self.commands))
 
     def test_published_kubeconfig_has_no_credentials(self):
         config = json.loads(self.lab.public_kubeconfig())
