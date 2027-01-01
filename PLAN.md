@@ -35,14 +35,13 @@ KVM host
 ├── Management network · lab-mgmt
 │   ├── Git and CI       Forgejo · Crow CI
 │   ├── Identity         OpenBao · access job
-│   ├── Storage          SeaweedFS · backup repositories
 │   └── Monitoring       Grafana · VictoriaMetrics · Loki · Alertmanager · Uptime Kuma
 └── Talos Kubernetes
     ├── az-a            cp-1 · worker-1 · worker-2
     ├── az-b            cp-2 · worker-3 · worker-4
     ├── az-c            cp-3 · worker-5 · worker-6
     ├── Platform        Cilium · OpenEBS · Argo CD · cert-manager · External Secrets
-    ├── Data            CloudNativePG · Valkey · RabbitMQ · OpenSearch
+    ├── Data            CloudNativePG · Valkey · SeaweedFS · RabbitMQ · OpenSearch
     ├── Applications    Frontend · microservices · background workers
     └── Telemetry       Prometheus · OpenTelemetry Collector · Vector · Hubble
 ```
@@ -69,10 +68,10 @@ Each phase has a check that can be performed entirely inside the lab. The
   Grafana to OpenBao as they come online. Manage people and groups in an `access`
   repository applied by Terraform. Use External Secrets for workload credentials.
   Test a developer agent with only an SSH key, remove it and rotate a test secret.
-- [ ] **5. Data services.** Add a SeaweedFS VM for S3 storage and worker data
-  disks. Deliver OpenEBS, CloudNativePG with `pg-blue` and a small Valkey
-  cluster through Argo CD with manual sync. Back up PostgreSQL to S3 and run a
-  point-in-time restore.
+- [ ] **5. Data services.** Add worker data disks. Deliver OpenEBS, CloudNativePG
+  with `pg-blue`, a small Valkey cluster and SeaweedFS for S3 storage through
+  Argo CD with manual sync. Back up PostgreSQL to S3 and run a point-in-time
+  restore.
 - [ ] **6. Application networking.** Add Cilium Gateway API, TLS and network
   policies. Reach `app.lab.test` from the host and verify that the database
   remains private.
@@ -109,11 +108,10 @@ effects of concurrent builds, indexing and backups.
 | Router                |      1 |            1 |      1 GiB |           1 |      1 GiB |
 | Git and CI            |      1 |            2 |      4 GiB |           2 |      4 GiB |
 | Identity and secrets  |      1 |            1 |      1 GiB |           1 |      1 GiB |
-| Object storage        |      1 |            4 |      8 GiB |           4 |      8 GiB |
 | Monitoring            |      1 |            4 |      8 GiB |           4 |      8 GiB |
 | Control planes        |      3 |            2 |      3 GiB |           6 |      9 GiB |
 | Workers               |      6 |            4 |      8 GiB |          24 |     48 GiB |
-| **Total**             | **14** |              |            |      **42** | **79 GiB** |
+| **Total**             | **13** |              |            |      **38** | **71 GiB** |
 
 ## Networking and names
 
