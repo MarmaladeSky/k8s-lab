@@ -135,10 +135,22 @@ resource "vault_jwt_auth_backend_role" "applications" {
   token_max_ttl   = 300
 }
 
+locals {
+  namespace = "{{identity.entity.aliases.${vault_jwt_auth_backend.kubernetes.accessor}.metadata.namespace}}"
+}
+
 resource "vault_policy" "applications" {
   name   = "applications"
   policy = <<-EOT
-    path "secret/data/apps/{{identity.entity.aliases.${vault_jwt_auth_backend.kubernetes.accessor}.metadata.namespace}}/*" {
+    path "secret/data/apps/${local.namespace}/*" {
+      capabilities = ["read"]
+    }
+
+    path "secret/data/services/${local.namespace}/*" {
+      capabilities = ["read"]
+    }
+
+    path "secret/data/services/+/${local.namespace}" {
       capabilities = ["read"]
     }
   EOT

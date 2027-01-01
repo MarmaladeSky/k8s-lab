@@ -61,7 +61,9 @@ GITOPS_BOT = "gitops-bot"
 GITOPS = ROOT / "gitops"
 GITOPS_API = f"/api/v1/repos/{FORGEJO_ADMIN}/gitops"
 NGINX_MANIFEST = "apps/nginx/nginx.yaml"
-GITOPS_FILES = (NGINX_MANIFEST, "apps/nginx/access.yaml", "apps/nginx/secrets.yaml")
+GITOPS_FILES = tuple(
+    str(path.relative_to(GITOPS)) for path in sorted(GITOPS.rglob("*.yaml"))
+)
 EXAMPLE = ROOT / "nginx-example"
 EXAMPLE_API = f"/api/v1/repos/{FORGEJO_ADMIN}/nginx-example"
 MANAGEMENT_DNS = "192.168.100.1"
@@ -120,9 +122,11 @@ def deploy(yes):
     install_cilium()
     install_argocd()
     install_external_secrets()
-    store_example_secret()
+    install_data_operators()
+    store_secrets()
     setup_gitops_repository()
-    deploy_nginx()
+    deploy_applications("nginx")
+    deploy_data_services()
     gitops_token = setup_gitops_bot()
     commit, image = setup_nginx_example(gitops_token)
     pull_request = verify_deployment_pr(commit, image)
@@ -900,11 +904,15 @@ def connect_forgejo_to_openbao():
         raise RuntimeError("Forgejo did not accept OpenBao as a sign-in source")
 
 
-def store_example_secret():
-    """Give the Nginx example a secret to read through External Secrets."""
-    openbao(
-        "kv put -mount=secret apps/nginx/example password=-", secrets.token_urlsafe(32)
-    )
+def store_secrets():
+    """Generate the passwords that applications read through External Secrets."""
+    for path in (
+        "apps/nginx/example",
+        "services/storage/postgres",
+        "services/valkey/default",
+        "services/valkey/sentinel",
+    ):
+        openbao(f"kv put -mount=secret {path} password=-", secrets.token_urlsafe(32))
 
 
 # Talos and Kubernetes
@@ -937,6 +945,8 @@ def generate_talos_config(topology):
         "@cluster/talos/patches/registries.yaml",
         "--config-patch",
         trusted_roots,
+        "--config-patch-worker",
+        "@cluster/talos/patches/storage.yaml",
         "--config-patch-control-plane",
         "@cluster/talos/patches/kube-proxy.yaml",
         "--config-patch-control-plane",
@@ -1159,23 +1169,25 @@ def install_argocd():
     )
 
 
-def deploy_application(name):
-    print(f"Deploying {name} through Argo CD")
-    run(*KUBECTL, "apply", "-f", f"platform/argocd/{name}.yaml")
+def deploy_applications(*names):
+    print(f"Deploying {', '.join(names)} through Argo CD")
+    for name in names:
+        run(*KUBECTL, "apply", "-f", f"platform/argocd/{name}.yaml")
     run(
         *KUBECTL,
         "-n",
         "argocd",
         "wait",
-        f"application.argoproj.io/{name}",
+        *(f"application.argoproj.io/{name}" for name in names),
+        "--for=jsonpath={.status.operationState.phase}=Succeeded",
         "--for=jsonpath={.status.sync.status}=Synced",
         "--for=jsonpath={.status.health.status}=Healthy",
-        "--timeout=5m",
+        "--timeout=15m",
     )
 
 
 def install_external_secrets():
-    deploy_application("external-secrets")
+    deploy_applications("external-secrets")
     run(
         *KUBECTL,
         "-n",
@@ -1188,8 +1200,17 @@ def install_external_secrets():
     run(*KUBECTL, "apply", "-f", "platform/external-secrets/store.yaml")
 
 
-def deploy_nginx():
-    deploy_application("nginx")
+def install_data_operators():
+    deploy_applications("openebs", "cert-manager", "cloudnative-pg")
+    # The backup plugin needs cert-manager for its certificates.
+    deploy_applications("barman-cloud")
+    run(*KUBECTL, "apply", "-f", "platform/openebs/storage-class.yaml")
+
+
+def deploy_data_services():
+    # PostgreSQL makes its first backup as soon as it starts.
+    deploy_applications("storage")
+    deploy_applications("postgres", "valkey")
 
 
 # Teardown

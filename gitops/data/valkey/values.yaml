@@ -1,0 +1,25 @@
+valkey:
+  fullnameOverride: valkey
+
+  auth:
+    enabled: true
+    usersExistingSecret: passwords
+    aclUsers:
+      default:
+        permissions: "~* &* +@all"
+
+  persistence:
+    enabled: true
+    size: 1Gi
+
+  replica:
+    enabled: true
+    replicas: 3
+
+  sentinel:
+    enabled: true
+    existingSecret: passwords
+
+  haproxy:
+    enabled: true
+    replicas: 2

@@ -4,7 +4,7 @@ resource "libvirt_domain" "node" {
   name        = each.key
   type        = "kvm"
   vcpu        = 2
-  memory      = each.value.role == "controlplane" ? 3072 : 2048
+  memory      = each.value.role == "controlplane" ? 3072 : 4096
   memory_unit = "MiB"
   running     = true
 
@@ -40,7 +40,7 @@ resource "libvirt_domain" "node" {
       target = { type = "serial", port = 0 }
     }]
 
-    disks = [
+    disks = concat([
       {
         device = "disk"
         driver = { name = "qemu", type = "qcow2" }
@@ -70,6 +70,20 @@ resource "libvirt_domain" "node" {
         target = { dev = "sda", bus = "sata" }
         boot   = { order = 2 }
       }
-    ]
+      ], [
+      for name, volume in libvirt_volume.data : {
+        device = "disk"
+        driver = { name = "qemu", type = "qcow2" }
+
+        source = {
+          volume = {
+            pool   = volume.pool
+            volume = volume.name
+          }
+        }
+
+        target = { dev = "vdb", bus = "virtio" }
+      } if name == each.key
+    ])
   }
 }

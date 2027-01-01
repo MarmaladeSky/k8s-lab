@@ -1,0 +1,24 @@
+{{- range .Values.applications }}
+apiVersion: postgresql.cnpg.io/v1
+kind: DatabaseRole
+metadata:
+  name: {{ . }}
+spec:
+  cluster:
+    name: pg-blue
+  name: {{ . }}
+  login: true
+  passwordSecret:
+    name: {{ . }}
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  name: {{ . }}
+spec:
+  cluster:
+    name: pg-blue
+  name: {{ . }}
+  owner: {{ . }}
+---
+{{- end }}

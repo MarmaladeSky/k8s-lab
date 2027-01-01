@@ -133,7 +133,8 @@ it's merged.
 ### Secrets for applications
 
 External Secrets copies values from OpenBao into Kubernetes secrets every minute. An
-application can read only `secret/apps/<its namespace>/`.
+application can read only `secret/apps/<its namespace>/` and its passwords for
+[data services](#data-services).
 
 1. Store the value in OpenBao under `secret/apps/<namespace>/<name>`.
 2. Add a `ServiceAccount` named `secrets` and an `ExternalSecret` to the application in
@@ -183,6 +184,88 @@ prints the password.
 kubectl --kubeconfig .secrets/kubeconfig -n argocd port-forward svc/argocd-server 8080:80
 kubectl --kubeconfig .secrets/kubeconfig -n argocd get secret argocd-initial-admin-secret \
   -o jsonpath='{.data.password}' | base64 -d
+```
+
+## Data services
+
+Argo CD runs the services from [data/](gitops/data/) in `lab-admin/gitops`. Each one
+recovers on its own when a worker is lost. PostgreSQL can take a few minutes.
+
+| Service       | Address in the cluster                  |
+| ------------- | --------------------------------------- |
+| PostgreSQL 18 | `pg-blue-rw.postgres.svc:5432`          |
+| Valkey        | `valkey-haproxy.valkey.svc:6379`        |
+| S3, SeaweedFS | `http://seaweedfs-s3.storage.svc:8333`  |
+
+Argo CD doesn't apply changes to them on its own. After merging, press **Sync** on the
+application.
+
+To give the application in the `shop` namespace a database, a Valkey user and a bucket:
+
+1. Store a `password` for it in OpenBao under `secret/services/postgres/shop`,
+   `secret/services/valkey/shop` and `secret/services/storage/shop`.
+2. Add it to `values.yaml` of each service in `lab-admin/gitops`, then merge and sync.
+
+   ```yaml
+   # data/postgres
+   applications: [shop]
+   # data/valkey, under auth.aclUsers
+   shop:
+     permissions: "~shop:* &shop:* +@all -@admin -@dangerous"
+   # data/storage, under s3.createBuckets
+   - name: shop
+   ```
+
+3. Read the same passwords in the application with an `ExternalSecret`, as in
+   [secrets.yaml](gitops/apps/nginx/secrets.yaml).
+
+The user, database, bucket and S3 access key are all named `shop`. Valkey keys start with
+`shop:`. PostgreSQL and S3 pick up a changed password on their own. Valkey needs a restart.
+
+```bash
+kubectl --kubeconfig .secrets/kubeconfig -n valkey rollout restart statefulset/valkey
+```
+
+### Restore PostgreSQL
+
+The `postgres` bucket holds a nightly full backup and the WAL, archived every 16 MB or
+5 minutes, whichever comes first. Backups are kept for seven days. The bucket is in the
+same cluster, so `destroy` deletes them too. Restore to a chosen time in a second cluster.
+
+```bash
+kubectl --kubeconfig .secrets/kubeconfig apply -f - <<'EOF'
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: pg-restore
+  namespace: postgres
+spec:
+  instances: 1
+  imageName: ghcr.io/cloudnative-pg/postgresql:18.7-standard-trixie
+  storage:
+    size: 2Gi
+  bootstrap:
+    recovery:
+      source: pg-blue
+      recoveryTarget:
+        targetTime: "2027-01-31 12:00:00+00"
+  externalClusters:
+    - name: pg-blue
+      plugin:
+        name: barman-cloud.cloudnative-pg.io
+        parameters:
+          barmanObjectName: pg-blue
+          serverName: pg-blue
+EOF
+```
+
+If a lost worker comes back during a failover, a PostgreSQL replica can follow the old
+primary, and CloudNativePG stops it ([known bug](https://github.com/cloudnative-pg/cloudnative-pg/issues/12286)).
+`divergedInstances` names it. Delete its volume and pod to copy it again from the primary.
+
+```bash
+kubectl --kubeconfig .secrets/kubeconfig -n postgres get cluster pg-blue -o jsonpath='{.status.divergedInstances}'
+kubectl --kubeconfig .secrets/kubeconfig -n postgres delete --wait=false pvc/<replica> pod/<replica>
 ```
 
 ## Prerequisites
@@ -388,6 +471,7 @@ talosctl gen config k8s-lab https://192.168.200.2:6443 \
   --config-patch @cluster/talos/patches/network.yaml \
   --config-patch @cluster/talos/patches/registries.yaml \
   --config-patch "$(jq -Rsc -f cluster/talos/patches/trusted-roots.jq .secrets/root-ca.crt)" \
+  --config-patch-worker @cluster/talos/patches/storage.yaml \
   --config-patch-control-plane @cluster/talos/patches/kube-proxy.yaml \
   --config-patch-control-plane @cluster/talos/patches/authentication.yaml \
   --config-patch-control-plane 'machine: {certSANs: [127.168.101.10]}'
@@ -450,11 +534,11 @@ Expect nine `Ready` nodes, three per zone. Use this command to reconnect.
 k9s --kubeconfig .secrets/kubeconfig
 ```
 
-### 9. Deploy the Nginx example with Argo CD
+### 9. Deploy the applications with Argo CD
 
-Create the `gitops` repository, install Argo CD and External Secrets, and deploy the
-public image. The last command creates the bot and `nginx-example`, then prints the
-pull request URL.
+Create the `gitops` repository, install Argo CD and the operators, and deploy the public
+Nginx image and the data services. The last command creates the bot and `nginx-example`,
+then prints the pull request URL.
 
 ```bash
 python3 -c 'import deploy; deploy.setup_gitops_repository()'
@@ -462,8 +546,9 @@ helm upgrade --install argocd argo-cd --repo https://argoproj.github.io/argo-hel
   --version 10.20.15 --kubeconfig .secrets/kubeconfig -n argocd --create-namespace \
   -f platform/argocd/values.yaml \
   --set-file 'configs.tls.certificates.git\.lab\.test=.secrets/root-ca.crt' --wait
-python3 -c 'import deploy; deploy.install_external_secrets(); deploy.store_example_secret()'
+python3 -c 'import deploy; deploy.install_external_secrets(); deploy.install_data_operators(); deploy.store_secrets()'
 kubectl --kubeconfig .secrets/kubeconfig apply -f platform/argocd/nginx.yaml
+python3 -c 'import deploy; deploy.deploy_data_services()'
 python3 -c 'import deploy; print(deploy.verify_deployment_pr(*deploy.setup_nginx_example(deploy.setup_gitops_bot())))'
 ```
 

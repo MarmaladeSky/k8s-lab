@@ -1,0 +1,53 @@
+seaweedfs:
+  fullnameOverride: seaweedfs
+
+  master:
+    replicas: 3
+    defaultReplication: "001"
+    volumeSizeLimitMB: 100
+    data:
+      type: persistentVolumeClaim
+      size: 256Mi
+    logs:
+      type: emptyDir
+
+  volume:
+    replicas: 3
+    dataDirs:
+      - name: data
+        type: persistentVolumeClaim
+        size: 4Gi
+        maxVolumes: 0
+
+  filer:
+    replicas: 2
+    defaultReplicaPlacement: "001"
+    data:
+      type: persistentVolumeClaim
+      size: 1Gi
+    logs:
+      type: emptyDir
+
+  s3:
+    enabled: true
+    replicas: 2
+    enableAuth: true
+    existingConfigSecret: s3
+    configReloader:
+      enabled: true
+    logs:
+      type: emptyDir
+    # Filers copy changes to each other with a delay, so use the second one only
+    # when the first is down.
+    extraArgs:
+      - -filer=seaweedfs-filer-0.seaweedfs-filer.storage:8888,seaweedfs-filer-1.seaweedfs-filer.storage:8888
+    # A bucket belongs to the client with the same name.
+    createBuckets:
+      - name: postgres
+
+  # Only the S3 port checks who is connecting.
+  networkPolicy:
+    enabled: true
+    extraIngress:
+      - ports:
+          - port: 8333

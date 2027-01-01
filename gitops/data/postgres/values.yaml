@@ -1,0 +1,2 @@
+# Each application gets a role and a database with its name.
+applications: []

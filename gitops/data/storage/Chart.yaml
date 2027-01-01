@@ -1,0 +1,7 @@
+apiVersion: v2
+name: storage
+version: 1.0.0
+dependencies:
+  - name: seaweedfs
+    version: 4.60.0
+    repository: https://seaweedfs.github.io/seaweedfs/helm

@@ -20,3 +20,17 @@ resource "libvirt_volume" "node" {
     }
   }
 }
+
+resource "libvirt_volume" "data" {
+  for_each = { for name, node in local.active_nodes : name => node if node.role == "worker" }
+
+  name     = "${each.key}-data.qcow2"
+  pool     = libvirt_pool.lab.name
+  capacity = 10 * 1024 * 1024 * 1024
+
+  target = {
+    format = {
+      type = "qcow2"
+    }
+  }
+}

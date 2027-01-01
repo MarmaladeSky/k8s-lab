@@ -68,7 +68,7 @@ Each phase has a check that can be performed entirely inside the lab. The
   Grafana to OpenBao as they come online. Manage people and groups in an `access`
   repository applied by Terraform. Use External Secrets for workload credentials.
   Test a developer agent with only an SSH key, remove it and rotate a test secret.
-- [ ] **5. Data services.** Add worker data disks. Deliver OpenEBS, CloudNativePG
+- [x] **5. Data services.** Add worker data disks. Deliver OpenEBS, CloudNativePG
   with `pg-blue`, a small Valkey cluster and SeaweedFS for S3 storage through
   Argo CD with manual sync. Back up PostgreSQL to S3 and run a point-in-time
   restore.
@@ -100,7 +100,7 @@ The router, Talos nodes and management VMs share one libvirt storage pool,
 ### Proposed VM budget
 
 These are target totals, including the existing VMs. The current workers each
-have 2 vCPUs and 2 GiB of RAM. Expand workers incrementally and measure the
+have 2 vCPUs and 4 GiB of RAM. Expand workers incrementally and measure the
 effects of concurrent builds, indexing and backups.
 
 | VM or group           |  Count | vCPUs per VM | RAM per VM | Total vCPUs |  Total RAM |
