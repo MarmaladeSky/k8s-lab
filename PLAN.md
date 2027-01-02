@@ -15,9 +15,10 @@ a local copy of the software needed to bootstrap the lab.
   NixOS router, [Forgejo and OpenBao VMs](infrastructure/management/flake.nix) and nine Talos VMs.
   Each of the three simulated zones has one control plane and two workers.
 - The [router](infrastructure/router/flake.nix) provides DHCP, DNS, NTP, routing
-  and NAT. The host reaches SSH at `192.168.200.2:22` and the Kubernetes API through
-  HAProxy at `192.168.200.2:6443`.
-- [Cilium](platform/cilium/values.yaml) handles pod and Service networking.
+  and NAT. The host reaches SSH at `192.168.200.2:22` and the Kubernetes API and web
+  applications through HAProxy on ports 6443 and 443.
+- [Cilium](platform/cilium/values.yaml) handles pod and Service networking and the
+  [Gateway](platform/gateway/gateway.yaml) for web applications.
 - The current build still uses public repositories, registries and DNS
   forwarding. The [offline bootstrap](#offline-bootstrap) work covers these
   dependencies.
@@ -72,7 +73,7 @@ Each phase has a check that can be performed entirely inside the lab. The
   with `pg-blue`, a small Valkey cluster and SeaweedFS for S3 storage through
   Argo CD with manual sync. Back up PostgreSQL to S3 and run a point-in-time
   restore.
-- [ ] **6. Application networking.** Add Cilium Gateway API, TLS and network
+- [x] **6. Application networking.** Add Cilium Gateway API, TLS and network
   policies. Reach `app.lab.test` from the host and verify that the database
   remains private.
 - [ ] **7. Observability.** Collect metrics, logs and traces. Verify that a
@@ -140,8 +141,8 @@ signing key in `.secrets/` on the host.
 | `wiki.lab.test`     | BookStack                                                       |
 | `app.lab.test`      | Example application                                             |
 
-For web applications, route HTTPS from HAProxy to a Cilium Gateway exposed
-through a NodePort on the workers. Use an `HTTPRoute` per application. Keep
+For web applications, route HTTPS from HAProxy to a Cilium Gateway on port 8443
+of the workers. Use an `HTTPRoute` per application. Keep
 administration endpoints restricted to authorized lab clients. Applications
 reach the PostgreSQL primary at `pg-blue-rw.postgres.svc.cluster.local:5432`.
 

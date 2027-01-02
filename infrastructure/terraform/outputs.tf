@@ -10,15 +10,12 @@ locals {
       name => local.node_ips[name]
       if node.role == "controlplane"
     }
+    workers = {
+      for name, node in local.nodes :
+      name => local.node_ips[name]
+      if node.role == "worker"
+    }
   }
-}
-
-output "dhcp_hosts" {
-  value = local.router_inventory.dhcp_hosts
-}
-
-output "control_planes" {
-  value = local.router_inventory.control_planes
 }
 
 output "node_topology" {

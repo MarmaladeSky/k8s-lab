@@ -25,6 +25,7 @@ TF = ROOT / "infrastructure/terraform"
 ROUTER = ROOT / "infrastructure/router"
 MANAGEMENT = ROOT / "infrastructure/management"
 IMAGES = TF / "images"
+ROUTER_INVENTORY = ROUTER / "inventory.json"
 IMAGE_PROJECTS = {"router": ROUTER, "git": MANAGEMENT, "identity": MANAGEMENT}
 TALOS = ROOT / "cluster/talos"
 CACHE_DISK = ROOT / ".cache/images.img"
@@ -36,6 +37,8 @@ APPLY_STARTED = SECRETS / ".apply-started"
 KUBECONFIG = SECRETS / "kubeconfig"
 ROOT_CA = SECRETS / "root-ca.crt"
 ROOT_CA_KEY = SECRETS / "root-ca.key"
+GATEWAY_CA = SECRETS / "gateway-ca.crt"
+GATEWAY_CA_KEY = SECRETS / "gateway-ca.key"
 FORGEJO_PASSWORD = SECRETS / "forgejo-admin-password"
 OPENBAO_INIT = SECRETS / "openbao-init.json"
 STATE = TF / "terraform.tfstate"
@@ -66,6 +69,10 @@ GITOPS_FILES = tuple(
 )
 EXAMPLE = ROOT / "nginx-example"
 EXAMPLE_API = f"/api/v1/repos/{FORGEJO_ADMIN}/nginx-example"
+GATEWAY_API = (
+    "https://github.com/kubernetes-sigs/gateway-api/releases/download/"
+    "v1.6.3/standard-install.yaml"
+)
 MANAGEMENT_DNS = "192.168.100.1"
 MANAGEMENT_HOST_IP = "192.168.100.2"
 CONTROL_PLANES = ("cp-1", "cp-2", "cp-3")
@@ -123,6 +130,7 @@ def deploy(yes):
     install_argocd()
     install_external_secrets()
     install_data_operators()
+    install_gateway()
     store_secrets()
     setup_gitops_repository()
     deploy_applications("nginx")
@@ -287,18 +295,19 @@ def initialize_terraform():
 
 
 def export_router_inventory():
-    print("Exporting DHCP reservations and control planes")
+    print("Exporting node addresses for the router")
     # Terraform console prints the JSON document as a quoted string.
     quoted = output(
         *TERRAFORM, "console", "-no-color", input="jsonencode(local.router_inventory)\n"
     )
     inventory = json.loads(json.loads(quoted))
-    hosts = inventory["dhcp_hosts"]
-    planes = inventory["control_planes"]
-    if len(hosts) != len(NODES) or set(planes) != set(CONTROL_PLANES):
-        raise RuntimeError("Expected nine reservations and three control planes")
-    (ROUTER / "dhcp-hosts.json").write_text(json.dumps(hosts, indent=2) + "\n")
-    (ROUTER / "control-planes.json").write_text(json.dumps(planes, indent=2) + "\n")
+    if (
+        len(inventory["dhcp_hosts"]) != len(NODES)
+        or set(inventory["control_planes"]) != set(CONTROL_PLANES)
+        or set(inventory["workers"]) != set(WORKERS)
+    ):
+        raise RuntimeError("Unexpected nodes in the Terraform inventory")
+    ROUTER_INVENTORY.write_text(json.dumps(inventory, indent=2) + "\n")
 
 
 def build_images():
@@ -1136,12 +1145,16 @@ def helm_install(release, chart, repo, namespace, values, *flags):
 
 
 def install_cilium():
+    # Cilium enables its Gateway only if these definitions already exist.
+    run(*KUBECTL, "apply", "--server-side", "-f", GATEWAY_API)
     helm_install(
         "cilium",
         "cilium",
         "https://helm.cilium.io/",
         "kube-system",
         "platform/cilium/values.yaml",
+        "--version",
+        "1.20.6",
     )
     run(
         *KUBECTL,
@@ -1207,6 +1220,43 @@ def install_data_operators():
     run(*KUBECTL, "apply", "-f", "platform/openebs/storage-class.yaml")
 
 
+def install_gateway():
+    print("Installing the gateway")
+    create_certificate(
+        "k8s-lab gateway CA",
+        GATEWAY_CA,
+        GATEWAY_CA_KEY,
+        "8760h",
+        "--template",
+        "platform/gateway/ca.tpl",
+        "--ca",
+        ROOT_CA,
+        "--ca-key",
+        ROOT_CA_KEY,
+    )
+    run(*KUBECTL, "apply", "-f", "platform/gateway")
+    run(
+        *KUBECTL,
+        "-n",
+        "gateway",
+        "create",
+        "secret",
+        "tls",
+        "gateway-ca",
+        f"--cert={GATEWAY_CA}",
+        f"--key={GATEWAY_CA_KEY}",
+    )
+    run(
+        *KUBECTL,
+        "-n",
+        "gateway",
+        "wait",
+        "gateway/applications",
+        "--for=condition=Programmed",
+        "--timeout=5m",
+    )
+
+
 def deploy_data_services():
     # PostgreSQL makes its first backup as soon as it starts.
     deploy_applications("storage")
@@ -1239,12 +1289,12 @@ def destroy_infrastructure():
 def clean_local_files():
     print("Removing generated lab files")
     for name in (
-        "dhcp-hosts.json",
-        "control-planes.json",
         "controlplane.yaml",
         "worker.yaml",
         "talosconfig",
         "kubeconfig",
+        GATEWAY_CA.name,
+        GATEWAY_CA_KEY.name,
         "known_hosts",
         "known_hosts.old",
     ):
@@ -1255,8 +1305,7 @@ def clean_local_files():
             KEY.with_suffix(".pub").unlink(missing_ok=True)
         PUBLIC_KEY.unlink(missing_ok=True)
         GENERATED_KEY.unlink()
-    for name in ("dhcp-hosts.json", "control-planes.json"):
-        (ROUTER / name).unlink(missing_ok=True)
+    ROUTER_INVENTORY.unlink(missing_ok=True)
     (MANAGEMENT / "admin.pub").unlink(missing_ok=True)
     (MANAGEMENT / "root-ca.crt").unlink(missing_ok=True)
     (TALOS / "topology.json").unlink(missing_ok=True)

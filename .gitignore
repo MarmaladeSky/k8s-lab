@@ -13,8 +13,7 @@ __pycache__/
 /infrastructure/management/result
 
 /infrastructure/router/result
-/infrastructure/router/dhcp-hosts.json
-/infrastructure/router/control-planes.json
+/infrastructure/router/inventory.json
 /infrastructure/router/admin.pub
 
 /cluster/talos/topology.json

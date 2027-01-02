@@ -145,7 +145,7 @@ Restart pods that read the secret as an environment variable to use a new value.
 ## Crow CI
 
 The Forgejo VM (4 vCPUs, 6 GiB RAM) also runs Crow and one Docker agent.
-`./browser.sh` opens Forgejo, OpenBao and `https://ci.lab.test:8443`. Sign in through
+`./browser.sh` opens it at `https://ci.lab.test:8443`. Sign in through
 Forgejo as `lab-admin`. Only enable trusted repositories on this shared VM.
 The agent runs one workflow at a time.
 
@@ -177,14 +177,27 @@ git -C ../gitops revert --no-edit HEAD
 git -C ../gitops push
 ```
 
-Open the web UI at `http://localhost:8080` and sign in as `admin`. The second command
-prints the password.
+`./browser.sh` opens `https://argocd.lab.test` and the Nginx example at
+`https://app.lab.test`. Sign in to Argo CD as `admin` with this password.
 
 ```bash
-kubectl --kubeconfig .secrets/kubeconfig -n argocd port-forward svc/argocd-server 8080:80
 kubectl --kubeconfig .secrets/kubeconfig -n argocd get secret argocd-initial-admin-secret \
   -o jsonpath='{.data.password}' | base64 -d
 ```
+
+## Publishing an application
+
+The router passes port 443 to the Cilium Gateway on the workers. The Gateway finds the
+application by its name.
+
+1. Add an `HTTPRoute` to the application in `lab-admin/gitops`, as in
+   [route.yaml](gitops/apps/nginx/route.yaml). The policy there accepts traffic only from
+   the Gateway.
+2. Add the name to the certificate in [gateway.yaml](platform/gateway/gateway.yaml) and to
+   the DNS records in the [router](infrastructure/router/flake.nix).
+
+cert-manager signs the certificate with a second CA, which can't sign for Forgejo, Crow CI
+or OpenBao.
 
 ## Data services
 
@@ -205,6 +218,7 @@ To give the application in the `shop` namespace a database, a Valkey user and a 
 1. Store a `password` for it in OpenBao under `secret/services/postgres/shop`,
    `secret/services/valkey/shop` and `secret/services/storage/shop`.
 2. Add it to `values.yaml` of each service in `lab-admin/gitops`, then merge and sync.
+   PostgreSQL and Valkey refuse connections from any other namespace.
 
    ```yaml
    # data/postgres
@@ -350,24 +364,20 @@ terraform -chdir=infrastructure/terraform init
 
 ### 2. Export the router inventory
 
-Read the DHCP reservations and control plane addresses directly from Terraform.
+Read the node addresses directly from Terraform.
 
 ```bash
-inventory=$(echo 'jsonencode(local.router_inventory)' \
-  | terraform -chdir=infrastructure/terraform console -no-color | jq -er 'fromjson')
-echo "$inventory" | jq -e '.dhcp_hosts | select(length == 9)' \
-  > .secrets/dhcp-hosts.json && mv .secrets/dhcp-hosts.json infrastructure/router/dhcp-hosts.json
-echo "$inventory" | jq -e '.control_planes | select(length == 3)' \
-  > .secrets/control-planes.json && mv .secrets/control-planes.json infrastructure/router/control-planes.json
+echo 'jsonencode(local.router_inventory)' \
+  | terraform -chdir=infrastructure/terraform console -no-color \
+  | jq -er 'fromjson' > infrastructure/router/inventory.json
 ```
 
-Stop if either export fails. Expect three reservations and one control plane
-per zone.
+Expect three reservations, one control plane and two workers per zone.
 
 ### 3. Build the images
 
 ```bash
-cat infrastructure/router/dhcp-hosts.json infrastructure/router/control-planes.json
+cat infrastructure/router/inventory.json
 nix build path:./infrastructure/router#nixosConfigurations.router.config.system.build.images.qemu \
   --out-link infrastructure/terraform/images/router
 for name in git identity; do
@@ -523,7 +533,9 @@ HAProxy on `192.168.200.2:6443` directly.
 Nodes can show `NotReady` until Cilium starts.
 
 ```bash
-helm upgrade --install cilium cilium --repo https://helm.cilium.io/ \
+kubectl --kubeconfig .secrets/kubeconfig apply --server-side \
+  -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.6.3/standard-install.yaml
+helm upgrade --install cilium cilium --repo https://helm.cilium.io/ --version 1.20.6 \
   --kubeconfig .secrets/kubeconfig -n kube-system -f platform/cilium/values.yaml
 kubectl --kubeconfig .secrets/kubeconfig get nodes -L topology.kubernetes.io/zone
 ```
@@ -546,7 +558,7 @@ helm upgrade --install argocd argo-cd --repo https://argoproj.github.io/argo-hel
   --version 10.20.15 --kubeconfig .secrets/kubeconfig -n argocd --create-namespace \
   -f platform/argocd/values.yaml \
   --set-file 'configs.tls.certificates.git\.lab\.test=.secrets/root-ca.crt' --wait
-python3 -c 'import deploy; deploy.install_external_secrets(); deploy.install_data_operators(); deploy.store_secrets()'
+python3 -c 'import deploy; deploy.install_external_secrets(); deploy.install_data_operators(); deploy.install_gateway(); deploy.store_secrets()'
 kubectl --kubeconfig .secrets/kubeconfig apply -f platform/argocd/nginx.yaml
 python3 -c 'import deploy; deploy.deploy_data_services()'
 python3 -c 'import deploy; print(deploy.verify_deployment_pr(*deploy.setup_nginx_example(deploy.setup_gitops_bot())))'

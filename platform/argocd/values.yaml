@@ -1,3 +1,6 @@
+global:
+  domain: argocd.lab.test
+
 applicationSet:
   replicas: 0
 

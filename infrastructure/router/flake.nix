@@ -3,7 +3,9 @@
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
 
-  outputs = { nixpkgs, ... }: {
+  outputs = { nixpkgs, ... }: let
+    inventory = builtins.fromJSON (builtins.readFile ./inventory.json);
+  in {
     nixosConfigurations.router = nixpkgs.lib.nixosSystem {
       system = "x86_64-linux";
 
@@ -56,19 +58,25 @@
 
             config =
               let
-                controlPlanes = builtins.fromJSON (builtins.readFile ./control-planes.json);
-                servers = nixpkgs.lib.mapAttrsToList (name: ip: "server ${name} ${ip}:6443 check") controlPlanes;
+                servers = port: nodes: nixpkgs.lib.concatStringsSep "\n  " (
+                  nixpkgs.lib.mapAttrsToList (name: ip: "server ${name} ${ip}:${port} check") nodes
+                );
               in
               ''
-                listen kubernetes-api
-                  bind 0.0.0.0:6443
+                defaults
                   mode tcp
                   balance roundrobin
                   timeout connect 5s
                   timeout client 1h
                   timeout server 1h
 
-                  ${nixpkgs.lib.concatStringsSep "\n  " servers}
+                listen kubernetes-api
+                  bind 0.0.0.0:6443
+                  ${servers "6443" inventory.control_planes}
+
+                listen gateway
+                  bind 0.0.0.0:443
+                  ${servers "8443" inventory.workers}
               '';
           };
 
@@ -96,7 +104,7 @@
             filterForward = true;
 
             interfaces = {
-              wan.allowedTCPPorts = [ 22 6443 ];
+              wan.allowedTCPPorts = [ 22 443 6443 ];
             } // nixpkgs.lib.genAttrs [ "mgmt" "lan-a" "lan-b" "lan-c" ] (name: {
               allowedTCPPorts = [ 53 ] ++ nixpkgs.lib.optional (name != "mgmt") 6443;
               allowedUDPPorts = [ 53 67 123 ];
@@ -178,13 +186,13 @@
               # Keep lab.test local and leave Talos DHCP hostnames unchanged.
               domain = "lab.test,192.168.100.0/24,local";
               host-record = [
-                "router.lab.test,192.168.200.2"
+                "router.lab.test,app.lab.test,argocd.lab.test,192.168.200.2"
                 "git.lab.test,192.168.100.10"
                 "ci.lab.test,192.168.100.10"
                 "secrets.lab.test,192.168.100.11"
               ];
 
-              dhcp-host = builtins.fromJSON (builtins.readFile ./dhcp-hosts.json);
+              dhcp-host = inventory.dhcp_hosts;
 
               # DHCP option 42 uses the router address on the client's subnet.
               dhcp-option = [ "option:ntp-server,0.0.0.0" ];

@@ -134,7 +134,8 @@ class DeploymentTests(unittest.TestCase):
             elif args[2] == "console":
                 inventory = {
                     "dhcp_hosts": list(lab.NODES),
-                    "control_planes": dict.fromkeys(lab.NODES[:3]),
+                    "control_planes": dict.fromkeys(lab.CONTROL_PLANES),
+                    "workers": dict.fromkeys(lab.WORKERS),
                 }
                 result = json.dumps(json.dumps(inventory))
             elif args[2] == "apply":
@@ -240,6 +241,7 @@ class DeploymentTests(unittest.TestCase):
             "install_argocd",
             "install_external_secrets",
             "install_data_operators",
+            "install_gateway",
             "store_secrets",
             "setup_gitops_repository",
             "deploy_data_services",
@@ -276,7 +278,8 @@ class DeploymentTests(unittest.TestCase):
             lab.destroy(yes=True)
             self.assert_persistent_secrets()
         subjects = [cmd[3] for cmd in self.commands if cmd[:2] == ("step", "certificate")]
-        self.assertEqual(subjects, ["k8s-lab root CA"] + [lab.GIT_NAME, lab.CI_NAME, lab.SECRETS_NAME] * 2)
+        deployment = [lab.GIT_NAME, lab.CI_NAME, lab.SECRETS_NAME, "k8s-lab gateway CA"]
+        self.assertEqual(subjects, ["k8s-lab root CA"] + deployment * 2)
 
     def test_crow_registration_and_credentials(self):
         lab = self.lab
