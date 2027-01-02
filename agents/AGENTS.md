@@ -58,8 +58,28 @@ tea pr --login lab --repo lab-admin/<repository> --comments <number> </dev/null
 tea pr review-comments --login lab --repo lab-admin/<repository> <number>
 ```
 
+If CI fails, find the run, then its failed step, and read the log.
+
+```bash
+ci=https://ci.lab.test:8443/api/v1/repos
+id=$(curl -s $ci/lookup/lab-admin/<repository> | jq .id)
+curl -s $ci/$id/pipelines | jq -r '.[] | "\(.number) \(.status) \(.event) \(.commit)"'
+curl -s $ci/$id/pipelines/<number> | jq -r '.workflows[].children[] | "\(.id) \(.state) \(.name)"'
+curl -s $ci/$id/logs/<number>/<step id> | jq -r '.[].data // empty | @base64d'
+```
+
 An image reaches the cluster after the admin also merges the pull request from `gitops-bot` in
 `lab-admin/gitops`.
+
+## Tools
+
+Run the tests before you push. Get missing tools for one command with Nix, without admin rights.
+There is no Docker, CI builds the images.
+
+```bash
+nix shell nixpkgs#go nixpkgs#nodejs --command go test ./...
+nix search nixpkgs <name> 2>/dev/null
+```
 
 ## Cluster, logs and metrics
 

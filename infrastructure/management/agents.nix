@@ -23,7 +23,7 @@ in
   networking.hostName = "lab-agents";
   systemd.network.networks."10-mgmt".address = [ "192.168.100.13/24" ];
 
-  image.modules.qemu.virtualisation.diskSize = 10 * 1024;
+  image.modules.qemu.virtualisation.diskSize = 20 * 1024;
 
   fileSystems.${agents} = {
     device = "/dev/vdb";
@@ -45,6 +45,12 @@ in
     ripgrep
     tea
   ];
+
+  # Agents fetch further tools with "nix shell".
+  nix = {
+    settings.experimental-features = [ "nix-command" "flakes" ];
+    gc.automatic = true;
+  };
 
   programs.ssh.extraConfig = ''
     Host *.lab.test
