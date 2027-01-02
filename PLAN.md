@@ -70,8 +70,8 @@ Each phase has a check that can be performed entirely inside the lab. The
   repository applied by Terraform. Use External Secrets for workload credentials.
   Test a developer agent with only an SSH key, remove it and rotate a test secret.
 - [x] **5. Data services.** Add worker data disks. Deliver OpenEBS, CloudNativePG
-  with `pg-blue`, a small Valkey cluster and SeaweedFS for S3 storage through
-  Argo CD with manual sync. Back up PostgreSQL to S3 and run a point-in-time
+  with `pg-blue`, small Valkey and OpenSearch clusters and SeaweedFS for S3 storage
+  through Argo CD with manual sync. Back up PostgreSQL to S3 and run a point-in-time
   restore.
 - [x] **6. Application networking.** Add Cilium Gateway API, TLS and network
   policies. Reach `app.lab.test` from the host and verify that the database
@@ -79,9 +79,9 @@ Each phase has a check that can be performed entirely inside the lab. The
 - [x] **7. Observability.** Collect metrics and logs. Verify that a
   failed application probe triggers a local notification and that historical
   data remains accessible during a cluster outage.
-- [ ] **8. Application platform.** Add RabbitMQ and OpenSearch as the example
-  services need them. Follow one request through an API, a background job and
-  PostgreSQL with traces.
+- [ ] **8. Application platform.** Add RabbitMQ as the example services
+  need it. Follow one request through an API, a background job and PostgreSQL
+  with traces.
 - [ ] **9. Organization tools.** Add messaging, documentation and project
   tracking. Exercise onboarding and access removal with a test employee.
 - [ ] **10. Resilience.** Run the [recovery exercises](#recovery-exercises) and
@@ -101,7 +101,7 @@ The router, Talos nodes and management VMs share one libvirt storage pool,
 ### Proposed VM budget
 
 These are target totals, including the existing VMs. The current workers each
-have 2 vCPUs and 4 GiB of RAM. Expand workers incrementally and measure the
+have 2 vCPUs and 6 GiB of RAM. Expand workers incrementally and measure the
 effects of concurrent builds, indexing and backups.
 
 | VM or group           |  Count | vCPUs per VM | RAM per VM | Total vCPUs |  Total RAM |

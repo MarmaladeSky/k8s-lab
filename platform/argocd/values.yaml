@@ -21,6 +21,16 @@ configs:
       enablePKCEAuthentication: true
       requestedScopes: [openid, profile]
       rootCA: $oidc.rootCA
+    resource.customizations.health.opensearch.org_OpenSearchCluster: |
+      local status = obj.status or {}
+      local health = { status = "Progressing", message = "Cluster health: " .. (status.health or "unknown") }
+      if status.health == "red" then
+        health.status = "Degraded"
+      elseif status.health == "green" and status.phase == "RUNNING"
+        and status.availableNodes == obj.spec.nodePools[1].replicas then
+        health.status = "Healthy"
+      end
+      return health
   rbac:
     policy.csv: |
       g, developers, role:readonly

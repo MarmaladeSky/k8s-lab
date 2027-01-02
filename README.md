@@ -216,19 +216,22 @@ recovers on its own when a worker is lost. PostgreSQL can take a few minutes.
 | PostgreSQL 18 | `pg-blue-rw.postgres.svc:5432`          |
 | Valkey        | `valkey-haproxy.valkey.svc:6379`        |
 | S3, SeaweedFS | `http://seaweedfs-s3.storage.svc:8333`  |
+| OpenSearch 3  | `http://opensearch.opensearch.svc:9200` |
 
 Argo CD doesn't apply changes to them on its own. After merging, press **Sync** on the
 application.
 
-To give the application in the `shop` namespace a database, a Valkey user and a bucket:
+To give the application in the `shop` namespace a database, a Valkey user, a bucket and
+search indexes:
 
 1. Store a `password` for it in OpenBao under `secret/services/postgres/shop`,
-   `secret/services/valkey/shop` and `secret/services/storage/shop`.
+   `secret/services/valkey/shop`, `secret/services/storage/shop` and
+   `secret/services/opensearch/shop`.
 2. Add it to `values.yaml` of each service in `lab-admin/gitops`, then merge and sync.
-   PostgreSQL and Valkey refuse connections from any other namespace.
+   All except S3 refuse connections from any other namespace.
 
    ```yaml
-   # data/postgres
+   # data/postgres and data/opensearch
    applications: [shop]
    # data/valkey, under auth.aclUsers
    shop:
@@ -241,7 +244,7 @@ To give the application in the `shop` namespace a database, a Valkey user and a 
    [secrets.yaml](gitops/apps/nginx/secrets.yaml).
 
 The user, database, bucket and S3 access key are all named `shop`. Valkey keys start with
-`shop:`. PostgreSQL and S3 pick up a changed password on their own. Valkey needs a restart.
+`shop:` and indexes with `shop-`. Only Valkey needs a restart to pick up a changed password.
 
 ```bash
 kubectl --kubeconfig .secrets/kubeconfig -n valkey rollout restart statefulset/valkey
@@ -287,6 +290,22 @@ primary, and CloudNativePG stops it ([known bug](https://github.com/cloudnative-
 ```bash
 kubectl --kubeconfig .secrets/kubeconfig -n postgres get cluster pg-blue -o jsonpath='{.status.divergedInstances}'
 kubectl --kubeconfig .secrets/kubeconfig -n postgres delete --wait=false pvc/<replica> pod/<replica>
+```
+
+### Restore OpenSearch
+
+OpenSearch saves a snapshot to the `opensearch` bucket every night and keeps it for seven
+days. Restore an index next to the original, here as `shop-items-restored`.
+
+```bash
+export KUBECONFIG=.secrets/kubeconfig
+password=$(kubectl -n opensearch get secret opensearch-admin-password -o jsonpath='{.data.password}' | base64 -d)
+kubectl -n opensearch port-forward svc/opensearch 9200 &
+curl -u "admin:$password" 'localhost:9200/_cat/snapshots/s3?v'
+curl -u "admin:$password" -H 'Content-Type: application/json' \
+  'localhost:9200/_snapshot/s3/<snapshot>/_restore' \
+  -d '{"indices": "shop-items", "rename_pattern": "(.+)", "rename_replacement": "$1-restored"}'
+kill %1
 ```
 
 ## Monitoring
@@ -508,6 +527,7 @@ talosctl gen config k8s-lab https://192.168.200.2:6443 \
   --config-patch @cluster/talos/patches/registries.yaml \
   --config-patch "$(jq -Rsc -f cluster/talos/patches/trusted-roots.jq .secrets/root-ca.crt)" \
   --config-patch-worker @cluster/talos/patches/storage.yaml \
+  --config-patch-worker @cluster/talos/patches/sysctl.yaml \
   --config-patch-control-plane @cluster/talos/patches/kube-proxy.yaml \
   --config-patch-control-plane @cluster/talos/patches/authentication.yaml \
   --config-patch-control-plane 'machine: {certSANs: [127.168.101.10]}'

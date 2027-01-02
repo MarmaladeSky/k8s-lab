@@ -1,0 +1,5 @@
+apiVersion: v1alpha1
+kind: SysctlConfig
+params:
+  # OpenSearch doesn't start with less.
+  vm.max_map_count: "262144"

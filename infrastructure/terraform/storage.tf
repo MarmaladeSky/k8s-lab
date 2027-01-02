@@ -26,7 +26,7 @@ resource "libvirt_volume" "data" {
 
   name     = "${each.key}-data.qcow2"
   pool     = libvirt_pool.lab.name
-  capacity = 10 * 1024 * 1024 * 1024
+  capacity = 15 * 1024 * 1024 * 1024
 
   target = {
     format = {

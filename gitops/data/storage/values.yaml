@@ -44,6 +44,7 @@ seaweedfs:
     # A bucket belongs to the client with the same name.
     createBuckets:
       - name: postgres
+      - name: opensearch
 
   # Only the S3 port checks who is connecting.
   networkPolicy:

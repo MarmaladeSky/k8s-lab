@@ -1,0 +1,55 @@
+apiVersion: opensearch.org/v1
+kind: OpenSearchCluster
+metadata:
+  name: opensearch
+spec:
+  general:
+    version: 3.10.1
+    serviceName: opensearch
+    setVMMaxMapCount: false
+    pluginsList:
+      - repository-s3
+    keystore:
+      - secret:
+          name: s3
+    additionalConfig:
+      s3.client.default.endpoint: http://seaweedfs-s3.storage.svc:8333
+      s3.client.default.path_style_access: "true"
+      s3.client.default.region: us-east-1
+      # Loki keeps the audit log for 14 days. An index would grow forever.
+      plugins.security.audit.type: log4j
+    snapshotRepositories:
+      - name: s3
+        type: s3
+        settings:
+          bucket: opensearch
+  nodePools:
+    - component: nodes
+      replicas: 3
+      roles:
+        - cluster_manager
+        - data
+      diskSize: 5Gi
+      resources:
+        requests:
+          cpu: 250m
+          memory: 2Gi
+        limits:
+          memory: 2Gi
+      pdb:
+        enable: true
+        maxUnavailable: 1
+      topologySpreadConstraints:
+        - topologyKey: topology.kubernetes.io/zone
+          maxSkew: 1
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector:
+            matchLabels:
+              opensearch.org/opensearch-nodepool: nodes
+  security:
+    tls:
+      transport:
+        generate: true
+        perNode: true
+      http:
+        enabled: false

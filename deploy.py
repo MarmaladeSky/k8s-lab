@@ -922,6 +922,7 @@ def store_secrets():
     """Generate the passwords that applications read through External Secrets."""
     for path in (
         "apps/nginx/example",
+        "services/storage/opensearch",
         "services/storage/postgres",
         "services/valkey/default",
         "services/valkey/sentinel",
@@ -998,6 +999,8 @@ def generate_talos_config(topology):
         trusted_roots,
         "--config-patch-worker",
         "@cluster/talos/patches/storage.yaml",
+        "--config-patch-worker",
+        "@cluster/talos/patches/sysctl.yaml",
         "--config-patch-control-plane",
         "@cluster/talos/patches/kube-proxy.yaml",
         "--config-patch-control-plane",
@@ -1261,8 +1264,8 @@ def install_external_secrets():
 
 def install_data_operators():
     deploy_applications("openebs", "cert-manager", "cloudnative-pg")
-    # The backup plugin needs cert-manager for its certificates.
-    deploy_applications("barman-cloud")
+    # These need cert-manager for their certificates.
+    deploy_applications("barman-cloud", "opensearch-operator")
     run(*KUBECTL, "apply", "-f", "platform/openebs/storage-class.yaml")
 
 
@@ -1306,7 +1309,7 @@ def install_gateway():
 def deploy_data_services():
     # PostgreSQL makes its first backup as soon as it starts.
     deploy_applications("storage")
-    deploy_applications("postgres", "valkey")
+    deploy_applications("opensearch", "postgres", "valkey")
 
 
 # Teardown

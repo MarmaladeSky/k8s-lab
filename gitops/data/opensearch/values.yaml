@@ -1,0 +1,2 @@
+# Each application gets a user with its name and the indexes that start with "<name>-".
+applications: []

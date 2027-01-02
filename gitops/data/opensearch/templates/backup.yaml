@@ -1,0 +1,27 @@
+apiVersion: opensearch.org/v1
+kind: OpensearchSnapshotPolicy
+metadata:
+  name: daily
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+spec:
+  opensearchCluster:
+    name: opensearch
+  policyName: daily
+  enabled: true
+  creation:
+    schedule:
+      cron:
+        expression: "0 0 * * *"
+        timezone: UTC
+  deletion:
+    schedule:
+      cron:
+        expression: "0 1 * * *"
+        timezone: UTC
+    deleteCondition:
+      maxAge: 7d
+      minCount: 1
+  snapshotConfig:
+    repository: s3
+    indices: "*"

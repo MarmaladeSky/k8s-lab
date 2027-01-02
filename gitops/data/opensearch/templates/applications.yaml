@@ -1,0 +1,49 @@
+# The operator accepts these only after the cluster exists.
+apiVersion: opensearch.org/v1
+kind: OpensearchRole
+metadata:
+  name: applications
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+spec:
+  opensearchCluster:
+    name: opensearch
+  clusterPermissions:
+    - cluster:monitor/main
+    - cluster_composite_ops
+  indexPermissions:
+    - indexPatterns:
+        - ${user.name}-*
+      allowedActions:
+        - indices_all
+---
+apiVersion: opensearch.org/v1
+kind: OpensearchUserRoleBinding
+metadata:
+  name: applications
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+spec:
+  opensearchCluster:
+    name: opensearch
+  backendRoles:
+    - applications
+  roles:
+    - applications
+{{- range .Values.applications }}
+---
+apiVersion: opensearch.org/v1
+kind: OpensearchUser
+metadata:
+  name: {{ . }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+spec:
+  opensearchCluster:
+    name: opensearch
+  passwordFrom:
+    name: passwords
+    key: {{ . }}
+  backendRoles:
+    - applications
+{{- end }}
