@@ -1221,6 +1221,10 @@ def install_argocd():
         "--create-namespace",
         "--set-file",
         rf"configs.tls.certificates.git\.lab\.test={ROOT_CA}",
+        "--set-file",
+        rf"configs.secret.extra.oidc\.rootCA={ROOT_CA}",
+        "--set-string",
+        rf"configs.secret.extra.oidc\.clientID={openbao_client('argocd')['client_id']}",
     )
 
 

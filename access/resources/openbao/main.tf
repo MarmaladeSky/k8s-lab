@@ -93,6 +93,7 @@ locals {
 
   # Services with a website, and where each one expects people back after signing in.
   websites = {
+    argocd  = "https://argocd.lab.test/auth/callback"
     forgejo = "https://git.lab.test/user/oauth2/OpenBao/callback"
     grafana = "https://grafana.lab.test/login/generic_oauth"
   }
@@ -115,7 +116,7 @@ resource "vault_identity_oidc_role" "service" {
 
 resource "vault_identity_oidc_scope" "profile" {
   name     = "profile"
-  template = "{\"nickname\": {{identity.entity.name}}, \"email\": {{identity.entity.metadata.email}}}"
+  template = "{\"nickname\": {{identity.entity.name}}, \"email\": {{identity.entity.metadata.email}}, \"groups\": {{identity.entity.groups.names}}}"
 }
 
 resource "vault_identity_oidc_client" "website" {
@@ -124,6 +125,9 @@ resource "vault_identity_oidc_client" "website" {
   name          = each.key
   redirect_uris = [each.value]
   assignments   = ["allow_all"]
+  # Argo CD signs in with PKCE, so it needs no client secret.
+  client_type  = each.key == "argocd" ? "public" : "confidential"
+  id_token_ttl = 12 * 3600
 }
 
 resource "vault_identity_oidc_provider" "lab" {

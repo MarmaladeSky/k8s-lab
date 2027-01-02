@@ -65,7 +65,7 @@ Each phase has a check that can be performed entirely inside the lab. The
   and install build dependencies from a clean VM with internet access blocked.
 - [x] **3. CI/CD.** Connect Crow CI to Forgejo and bootstrap Argo CD.
   Deploy an Nginx example through a Git change.
-- [ ] **4. Identity and secrets.** Connect Forgejo, Kubernetes, Argo CD and
+- [x] **4. Identity and secrets.** Connect Forgejo, Kubernetes, Argo CD and
   Grafana to OpenBao as they come online. Manage people and groups in an `access`
   repository applied by Terraform. Use External Secrets for workload credentials.
   Test a developer agent with only an SSH key, remove it and rotate a test secret.

@@ -85,8 +85,8 @@ Sign in with the SSH key. The command prints a token for one hour.
 ssh -T -i <private key> token@192.168.100.11
 ```
 
-To sign in to the Forgejo website, choose OpenBao on the sign-in page and paste the token.
-`lab-admin` uses its password.
+To sign in to Forgejo, Grafana or Argo CD, choose OpenBao on the sign-in page and paste
+the token. `lab-admin` uses its password.
 
 The same key works for Git in Forgejo. Everyone can open a pull request in any
 repository with a push. Pushing again with the same topic updates it.
@@ -116,7 +116,12 @@ kubectl config --kubeconfig kubeconfig.json set-credentials lab \
 kubectl --kubeconfig kubeconfig.json get pods
 ```
 
-The group's permissions are in [access.yaml](gitops/apps/nginx/access.yaml).
+The group's permissions are in [access.yaml](gitops/apps/nginx/access.yaml). It can also read
+the state of every application in Argo CD.
+
+```bash
+kubectl --kubeconfig kubeconfig.json -n argocd get applications
+```
 
 ### Tasks
 
@@ -179,7 +184,8 @@ git -C ../gitops push
 ```
 
 `./browser.sh` opens `https://argocd.lab.test` and the Nginx example at
-`https://app.lab.test`. Sign in to Argo CD as `admin` with this password.
+`https://app.lab.test`. Choose OpenBao to sign in for 12 hours. `developers` can view every
+application and its logs. Only `admin` can sync, with this password.
 
 ```bash
 kubectl --kubeconfig .secrets/kubeconfig -n argocd get secret argocd-initial-admin-secret \
@@ -573,12 +579,7 @@ Nginx image and the data services. The last command creates the bot and `nginx-e
 then prints the pull request URL.
 
 ```bash
-python3 -c 'import deploy; deploy.setup_gitops_repository()'
-helm upgrade --install argocd argo-cd --repo https://argoproj.github.io/argo-helm \
-  --version 10.20.15 --kubeconfig .secrets/kubeconfig -n argocd --create-namespace \
-  -f platform/argocd/values.yaml \
-  --set-file 'configs.tls.certificates.git\.lab\.test=.secrets/root-ca.crt' --wait
-python3 -c 'import deploy; deploy.install_external_secrets(); deploy.install_data_operators(); deploy.install_gateway(); deploy.store_secrets(); deploy.deploy_applications("alloy", "kube-state-metrics")'
+python3 -c 'import deploy; deploy.setup_gitops_repository(); deploy.install_argocd(); deploy.install_external_secrets(); deploy.install_data_operators(); deploy.install_gateway(); deploy.store_secrets(); deploy.deploy_applications("alloy", "kube-state-metrics")'
 kubectl --kubeconfig .secrets/kubeconfig apply -f platform/argocd/nginx.yaml
 python3 -c 'import deploy; deploy.deploy_data_services()'
 python3 -c 'import deploy; print(deploy.verify_deployment_pr(*deploy.setup_nginx_example(deploy.setup_gitops_bot())))'

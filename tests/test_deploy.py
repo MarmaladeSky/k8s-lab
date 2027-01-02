@@ -45,7 +45,7 @@ class DeploymentTests(unittest.TestCase):
         self.fail_apply = False
         self.oauth = {"client_id": "test-client", "client_secret": "test-oauth-secret"}
         self.crow_config = 'window.CROW_CSRF = "test-csrf";'
-        self.openbao_client = {"client_id": "forgejo-id", "client_secret": "test-openbao-secret"}
+        self.openbao_client = {"client_id": "test-client-id", "client_secret": "test-openbao-secret"}
         self.source_redirect = "https://git.lab.test/admin/auths"
         self.ci_status = "success"
         self.tokens = {"lab-admin": "test-package-token", "gitops-bot": "test-gitops-token"}
@@ -419,6 +419,11 @@ class DeploymentTests(unittest.TestCase):
         self.lab.deploy(yes=True)
         self.assertIn("oauth2_secret=test-openbao-secret", str(self.inputs))
         self.assertNotIn("test-openbao-secret", str(self.commands))
+
+    def test_argocd_gets_the_openbao_client_id(self):
+        self.lab.deploy(yes=True)
+        [install] = [cmd for cmd in self.commands if cmd[0] == "helm" and cmd[3] == "argocd"]
+        self.assertIn(r"configs.secret.extra.oidc\.clientID=test-client-id", install)
 
     def test_monitoring_gets_its_secrets_only_through_stdin(self):
         lab = self.lab
