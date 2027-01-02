@@ -12,9 +12,9 @@ a local copy of the software needed to bootstrap the lab.
 ## Starting point
 
 - [Terraform](infrastructure/terraform/) provisions five libvirt networks, a
-  NixOS router, [Forgejo and OpenBao VMs](infrastructure/management/flake.nix) and nine Talos VMs.
+  NixOS router, [management VMs](infrastructure/management/flake.nix) and nine Talos VMs.
   Each of the three simulated zones has one control plane and two workers.
-- The [router](infrastructure/router/flake.nix) provides DHCP, DNS, NTP, routing
+- The [router](infrastructure/management/router.nix) provides DHCP, DNS, NTP, routing
   and NAT. The host reaches SSH at `192.168.200.2:22` and the Kubernetes API and web
   applications through HAProxy on ports 6443 and 443.
 - [Cilium](platform/cilium/values.yaml) handles pod and Service networking and the
@@ -36,7 +36,7 @@ KVM host
 ├── Management network · lab-mgmt
 │   ├── Git and CI       Forgejo · Crow CI
 │   ├── Identity         OpenBao · access job
-│   └── Monitoring       Grafana · VictoriaMetrics · Loki · Alertmanager · Uptime Kuma
+│   └── Monitoring       Grafana · Prometheus · Loki · ntfy
 └── Talos Kubernetes
     ├── az-a            cp-1 · worker-1 · worker-2
     ├── az-b            cp-2 · worker-3 · worker-4
@@ -44,7 +44,7 @@ KVM host
     ├── Platform        Cilium · OpenEBS · Argo CD · cert-manager · External Secrets
     ├── Data            CloudNativePG · Valkey · SeaweedFS · RabbitMQ · OpenSearch
     ├── Applications    Frontend · microservices · background workers
-    └── Telemetry       Prometheus · OpenTelemetry Collector · Vector · Hubble
+    └── Telemetry       Alloy · kube-state-metrics
 ```
 
 Keep management services and their databases independent of `pg-blue`. For
@@ -76,12 +76,12 @@ Each phase has a check that can be performed entirely inside the lab. The
 - [x] **6. Application networking.** Add Cilium Gateway API, TLS and network
   policies. Reach `app.lab.test` from the host and verify that the database
   remains private.
-- [ ] **7. Observability.** Collect metrics, logs and traces. Verify that a
+- [x] **7. Observability.** Collect metrics and logs. Verify that a
   failed application probe triggers a local notification and that historical
   data remains accessible during a cluster outage.
 - [ ] **8. Application platform.** Add RabbitMQ and OpenSearch as the example
   services need them. Follow one request through an API, a background job and
-  PostgreSQL.
+  PostgreSQL with traces.
 - [ ] **9. Organization tools.** Add messaging, documentation and project
   tracking. Exercise onboarding and access removal with a test employee.
 - [ ] **10. Resilience.** Run the [recovery exercises](#recovery-exercises) and
@@ -109,17 +109,17 @@ effects of concurrent builds, indexing and backups.
 | Router                |      1 |            1 |      1 GiB |           1 |      1 GiB |
 | Git and CI            |      1 |            2 |      4 GiB |           2 |      4 GiB |
 | Identity and secrets  |      1 |            1 |      1 GiB |           1 |      1 GiB |
-| Monitoring            |      1 |            4 |      8 GiB |           4 |      8 GiB |
+| Monitoring            |      1 |            2 |      2 GiB |           2 |      2 GiB |
 | Control planes        |      3 |            2 |      3 GiB |           6 |      9 GiB |
 | Workers               |      6 |            4 |      8 GiB |          24 |     48 GiB |
-| **Total**             | **13** |              |            |      **38** | **71 GiB** |
+| **Total**             | **13** |              |            |      **36** | **65 GiB** |
 
 ## Networking and names
 
 The KVM host connects directly to `lab-mgmt` through `br-lab-mgmt` at
 `192.168.100.2/24`. Use host and guest firewalls to control this traffic.
 The router at `192.168.100.1` lets the Kubernetes zones reach only Forgejo, the
-image cache and OpenBao on management. Open other paths as services need them.
+image cache, OpenBao and monitoring on management. Open other paths as services need them.
 
 The router serves `lab.test` at `192.168.100.1`. Leave the host resolver
 unchanged. Distribute the internal CA certificate to the
@@ -136,7 +136,7 @@ signing key in `.secrets/` on the host.
 | `secrets.lab.test`  | OpenBao                                                         |
 | `grafana.lab.test`  | Grafana                                                         |
 | `storage.lab.test`  | SeaweedFS S3 endpoint                                           |
-| `status.lab.test`   | Uptime Kuma                                                     |
+| `ntfy.lab.test`     | ntfy                                                            |
 | `chat.lab.test`     | Mattermost                                                      |
 | `wiki.lab.test`     | BookStack                                                       |
 | `app.lab.test`      | Example application                                             |
@@ -169,7 +169,7 @@ back it up before moving any state to a management service.
 
 Inventory versions and checksums for each import. Include the images used to run
 CI builds. Replace the public URLs in the build and deployment inputs,
-including the [router flake](infrastructure/router/flake.nix). Disable upstream fallbacks,
+including the [management flake](infrastructure/management/flake.nix). Disable upstream fallbacks,
 public DNS forwarding and outbound internet access, including the existing NAT
 path through `lab-wan`. Test with empty client caches.
 
@@ -292,19 +292,19 @@ different operator.
 
 ### Observability
 
-| Resource                   | Recommended             | Alternative 1      | Alternative 2           |
-| -------------------------- | ----------------------- | ------------------ | ----------------------- |
-| Metrics collection         | Prometheus              | VictoriaMetrics    | Grafana Alloy           |
-| Dashboards                 | Grafana                 | Perses             | OpenSearch Dashboards   |
-| Log storage                | Loki                    | OpenSearch         | VictoriaLogs            |
-| Log collection             | Vector                  | Fluent Bit         | Grafana Alloy           |
-| Distributed tracing        | Tempo                   | Jaeger             | Zipkin                  |
-| Telemetry collection       | OpenTelemetry Collector | Grafana Alloy      | Vector                  |
-| Alerting                   | Alertmanager            | Grafana Alerting   | VictoriaMetrics vmalert |
-| Uptime monitoring          | Uptime Kuma             | Gatus              | Statping-ng             |
-| Network observability      | Cilium Hubble           | Pixie              | NetObserv               |
-| Application error tracking | GlitchTip               | Self-hosted Sentry | Bugsink                 |
-| Long-term metrics          | VictoriaMetrics         | Thanos             | Grafana Mimir           |
+| Resource                   | Recommended      | Alternative 1           | Alternative 2           |
+| -------------------------- | ---------------- | ----------------------- | ----------------------- |
+| Metrics collection         | Grafana Alloy    | Prometheus              | VictoriaMetrics         |
+| Dashboards                 | Grafana          | Perses                  | OpenSearch Dashboards   |
+| Log storage                | Loki             | OpenSearch              | VictoriaLogs            |
+| Log collection             | Grafana Alloy    | Fluent Bit              | Vector                  |
+| Distributed tracing        | Tempo            | Jaeger                  | Zipkin                  |
+| Telemetry collection       | Grafana Alloy    | OpenTelemetry Collector | Vector                  |
+| Alerting                   | Grafana Alerting | Alertmanager            | VictoriaMetrics vmalert |
+| Uptime monitoring          | Grafana Alloy    | Uptime Kuma             | Gatus                   |
+| Network observability      | Cilium Hubble    | Pixie                   | NetObserv               |
+| Application error tracking | GlitchTip        | Self-hosted Sentry      | Bugsink                 |
+| Metrics storage            | Prometheus       | VictoriaMetrics         | Grafana Mimir           |
 
 ### Storage and backups
 
@@ -335,4 +335,4 @@ media relays and notification delivery for these services.
 | IT inventory       | Snipe-IT       | GLPI          | Ralph                  |
 | Network inventory  | NetBox         | Nautobot      | phpIPAM                |
 | Notifications      | ntfy           | Gotify        | Apprise                |
-| Status page        | Uptime Kuma    | Gatus         | Cachet                 |
+| Status page        | Grafana        | Uptime Kuma   | Gatus                  |

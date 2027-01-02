@@ -1,7 +1,8 @@
 locals {
   management_vms = {
-    git      = { mac = "52:54:00:04:00:10", vcpu = 4, memory = 6144 }
-    identity = { mac = "52:54:00:04:00:11", vcpu = 1, memory = 1024 }
+    git        = { mac = "52:54:00:04:00:10", vcpu = 4, memory = 6144 }
+    identity   = { mac = "52:54:00:04:00:11", vcpu = 1, memory = 1024 }
+    monitoring = { mac = "52:54:00:04:00:12", vcpu = 2, memory = 2048 }
   }
   # Inventory and teardown must also work before (or after) the images exist.
   management_images = {

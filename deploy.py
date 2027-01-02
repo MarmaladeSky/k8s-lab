@@ -22,16 +22,15 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 
 ROOT = Path(__file__).resolve().parent
 TF = ROOT / "infrastructure/terraform"
-ROUTER = ROOT / "infrastructure/router"
 MANAGEMENT = ROOT / "infrastructure/management"
 IMAGES = TF / "images"
-ROUTER_INVENTORY = ROUTER / "inventory.json"
-IMAGE_PROJECTS = {"router": ROUTER, "git": MANAGEMENT, "identity": MANAGEMENT}
+ROUTER_INVENTORY = MANAGEMENT / "inventory.json"
+IMAGE_NAMES = ("router", "git", "identity", "monitoring")
 TALOS = ROOT / "cluster/talos"
 CACHE_DISK = ROOT / ".cache/images.img"
 SECRETS = ROOT / ".secrets"
 KEY = SECRETS / "k8s-lab"
-PUBLIC_KEY = ROUTER / "admin.pub"
+PUBLIC_KEY = MANAGEMENT / "admin.pub"
 GENERATED_KEY = SECRETS / ".generated-key"
 APPLY_STARTED = SECRETS / ".apply-started"
 KUBECONFIG = SECRETS / "kubeconfig"
@@ -40,6 +39,7 @@ ROOT_CA_KEY = SECRETS / "root-ca.key"
 GATEWAY_CA = SECRETS / "gateway-ca.crt"
 GATEWAY_CA_KEY = SECRETS / "gateway-ca.key"
 FORGEJO_PASSWORD = SECRETS / "forgejo-admin-password"
+GRAFANA_PASSWORD = SECRETS / "grafana-admin-password"
 OPENBAO_INIT = SECRETS / "openbao-init.json"
 STATE = TF / "terraform.tfstate"
 BACKUP = TF / "terraform.tfstate.backup"
@@ -51,6 +51,8 @@ CI_NAME = "ci.lab.test"
 CI_URL = f"https://{CI_NAME}:8443"
 IDENTITY_IP = "192.168.100.11"
 SECRETS_NAME = "secrets.lab.test"
+MONITORING_IP = "192.168.100.12"
+MONITORING_NAMES = ("monitoring.lab.test", "grafana.lab.test", "ntfy.lab.test")
 FORGEJO_ADMIN = "lab-admin"
 ACCESS = ROOT / "access"
 ACCESS_FILES = (
@@ -78,7 +80,7 @@ MANAGEMENT_HOST_IP = "192.168.100.2"
 CONTROL_PLANES = ("cp-1", "cp-2", "cp-3")
 WORKERS = ("worker-1", "worker-2", "worker-3", "worker-4", "worker-5", "worker-6")
 NODES = CONTROL_PLANES + WORKERS
-VMS = ("lab-router", "lab-git", "lab-identity") + NODES
+VMS = ("lab-router", "lab-git", "lab-identity", "lab-monitoring") + NODES
 SUBNETS = (
     "192.168.200.0/24",
     "192.168.100.0/24",
@@ -123,6 +125,7 @@ def deploy(yes):
     generate_talos_config(topology)
     setup_access()
     connect_forgejo_to_openbao()
+    start_monitoring()
     with ssh_tunnel(topology):
         install_talos(topology)
         bootstrap_kubernetes(topology)
@@ -132,6 +135,7 @@ def deploy(yes):
     install_data_operators()
     install_gateway()
     store_secrets()
+    deploy_applications("alloy", "kube-state-metrics")
     setup_gitops_repository()
     deploy_applications("nginx")
     deploy_data_services()
@@ -312,14 +316,13 @@ def export_router_inventory():
 
 def build_images():
     IMAGES.mkdir(exist_ok=True)
-    shutil.copyfile(PUBLIC_KEY, MANAGEMENT / "admin.pub")
     shutil.copyfile(ROOT_CA, MANAGEMENT / "root-ca.crt")
-    for name, project in IMAGE_PROJECTS.items():
+    for name in IMAGE_NAMES:
         print(f"Building the {name} image")
         run(
             "nix",
             "build",
-            f"path:{project}#nixosConfigurations.{name}.config.system.build.images.qemu",
+            f"path:{MANAGEMENT}#nixosConfigurations.{name}.config.system.build.images.qemu",
             "--out-link",
             IMAGES / name,
         )
@@ -402,14 +405,14 @@ def start_forgejo():
     create_forgejo_admin(host)
 
 
-def sign_certificate(name, ip):
+def sign_certificate(*names):
     """Return the private key and certificate chain in one PEM document."""
     with tempfile.TemporaryDirectory(dir=SECRETS) as folder:
         certificate = Path(folder) / "tls.crt"
         key = Path(folder) / "tls.key"
         # browser.sh recognizes the root, so the server must send it too.
         create_certificate(
-            name,
+            names[0],
             certificate,
             key,
             "8760h",
@@ -418,10 +421,7 @@ def sign_certificate(name, ip):
             "--ca-key",
             ROOT_CA_KEY,
             "--bundle",
-            "--san",
-            name,
-            "--san",
-            ip,
+            *(f"--san={name}" for name in names),
         )
         return key.read_text() + certificate.read_text()
 
@@ -880,10 +880,15 @@ def setup_access():
     )
 
 
+def openbao_client(name):
+    """Return the ID and secret that a website signs people in with."""
+    return json.loads(openbao(f"read -format=json identity/oidc/client/{name}"))["data"]
+
+
 def connect_forgejo_to_openbao():
     """Let people sign in to the Forgejo website with their OpenBao token."""
     print("Connecting Forgejo to OpenBao")
-    client = json.loads(openbao("read -format=json identity/oidc/client/forgejo"))["data"]
+    client = openbao_client("forgejo")
     source = {
         "type": "6",
         "name": "OpenBao",
@@ -922,6 +927,43 @@ def store_secrets():
         "services/valkey/sentinel",
     ):
         openbao(f"kv put -mount=secret {path} password=-", secrets.token_urlsafe(32))
+
+
+# Monitoring
+
+
+def start_monitoring():
+    host = f"root@{MONITORING_IP}"
+    wait_for("monitoring VM SSH", *SSH, host, "true")
+    print("Starting Alloy on the VMs")
+    # Alloy can only write metrics and logs with this token.
+    token = secrets.token_urlsafe(32)
+    openbao("kv put -mount=secret apps/monitoring/alloy token=-", token)
+    for ip in (ROUTER_IP, GIT_IP, IDENTITY_IP, MONITORING_IP):
+        run(
+            *SSH,
+            f"root@{ip}",
+            "umask 077 && cat > /var/lib/alloy.env && systemctl start alloy",
+            input=f"WRITE_TOKEN={token}\n",
+        )
+    print("Starting Grafana")
+    GRAFANA_PASSWORD.write_text(secrets.token_urlsafe(24) + "\n")
+    client = openbao_client("grafana")
+    run(
+        *SSH,
+        host,
+        "umask 077 && cat > /var/lib/monitoring.pem && systemctl start caddy",
+        input=sign_certificate(*MONITORING_NAMES, MONITORING_IP),
+    )
+    run(
+        *SSH,
+        host,
+        "umask 077 && cat > /var/lib/grafana.env && systemctl start grafana",
+        input=f"ADMIN_PASSWORD={GRAFANA_PASSWORD.read_text()}"
+        f"SECRET_KEY={secrets.token_urlsafe(32)}\n"
+        f"OPENBAO_CLIENT_ID={client['client_id']}\n"
+        f"OPENBAO_CLIENT_SECRET={client['client_secret']}\n",
+    )
 
 
 # Talos and Kubernetes
@@ -1295,6 +1337,7 @@ def clean_local_files():
         "kubeconfig",
         GATEWAY_CA.name,
         GATEWAY_CA_KEY.name,
+        GRAFANA_PASSWORD.name,
         "known_hosts",
         "known_hosts.old",
     ):
@@ -1306,10 +1349,9 @@ def clean_local_files():
         PUBLIC_KEY.unlink(missing_ok=True)
         GENERATED_KEY.unlink()
     ROUTER_INVENTORY.unlink(missing_ok=True)
-    (MANAGEMENT / "admin.pub").unlink(missing_ok=True)
     (MANAGEMENT / "root-ca.crt").unlink(missing_ok=True)
     (TALOS / "topology.json").unlink(missing_ok=True)
-    for name in IMAGE_PROJECTS:
+    for name in IMAGE_NAMES:
         if (IMAGES / name).is_symlink():
             (IMAGES / name).unlink()
     for directory in (TF / ".terraform", SECRETS / "browser"):

@@ -1,0 +1,175 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: alloy
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://grafana.github.io/helm-charts
+    chart: alloy
+    targetRevision: 1.17.0
+    helm:
+      valuesObject:
+        alloy:
+          enableReporting: false
+          listenAddr: 127.0.0.1
+          enableHttpServerPort: false
+          envFrom:
+            - secretRef:
+                name: alloy
+          extraEnv:
+            # Talos adds the lab's root CA to the certificates on each node.
+            - name: SSL_CERT_FILE
+              value: /host/etc/ssl/certs/ca-certificates.crt
+          mounts:
+            extra:
+              - name: host
+                mountPath: /host
+                readOnly: true
+                mountPropagation: HostToContainer
+          configMap:
+            content: |
+              prometheus.remote_write "monitoring" {
+                endpoint {
+                  url          = "https://monitoring.lab.test/api/v1/write"
+                  bearer_token = sys.env("WRITE_TOKEN")
+                }
+              }
+
+              loki.write "monitoring" {
+                endpoint {
+                  url          = "https://monitoring.lab.test/loki/api/v1/push"
+                  bearer_token = sys.env("WRITE_TOKEN")
+                }
+              }
+
+              // The node
+              prometheus.exporter.unix "node" {
+                rootfs_path = "/host"
+                procfs_path = "/host/proc"
+                sysfs_path  = "/host/sys"
+              }
+
+              prometheus.scrape "node" {
+                targets    = prometheus.exporter.unix.node.targets
+                forward_to = [prometheus.remote_write.monitoring.receiver]
+              }
+
+              // Containers and volumes, from kubelet
+              discovery.kubernetes "node" {
+                role = "node"
+                selectors {
+                  role  = "node"
+                  field = "metadata.name=" + sys.env("K8S_NODE_NAME")
+                }
+              }
+
+              prometheus.scrape "kubelet" {
+                targets           = array.concat(discovery.kubernetes.node.targets, discovery.relabel.containers.output)
+                scheme            = "https"
+                bearer_token_file = "/var/run/secrets/kubernetes.io/serviceaccount/token"
+                tls_config {
+                  insecure_skip_verify = true
+                }
+                forward_to = [prometheus.remote_write.monitoring.receiver]
+              }
+
+              discovery.relabel "containers" {
+                targets = discovery.kubernetes.node.targets
+
+                rule {
+                  target_label = "__metrics_path__"
+                  replacement  = "/metrics/cadvisor"
+                }
+              }
+
+              // Pods on this node
+              discovery.kubernetes "pods" {
+                role = "pod"
+                selectors {
+                  role  = "pod"
+                  field = "spec.nodeName=" + sys.env("K8S_NODE_NAME")
+                }
+              }
+
+              discovery.relabel "pods" {
+                targets = discovery.kubernetes.pods.targets
+
+                rule {
+                  source_labels = ["__meta_kubernetes_namespace"]
+                  target_label  = "namespace"
+                }
+                rule {
+                  source_labels = ["__meta_kubernetes_pod_name"]
+                  target_label  = "pod"
+                }
+                rule {
+                  source_labels = ["__meta_kubernetes_pod_container_name"]
+                  target_label  = "container"
+                }
+              }
+
+              // Every port named "metrics" or "prometheus"
+              discovery.relabel "metrics" {
+                targets = discovery.relabel.pods.output
+
+                rule {
+                  source_labels = ["container", "__meta_kubernetes_pod_container_port_name"]
+                  regex         = ".*;(.*metrics|prometheus)|kube-state-metrics;http"
+                  action        = "keep"
+                }
+              }
+
+              prometheus.scrape "metrics" {
+                targets      = discovery.relabel.metrics.output
+                honor_labels = true
+                forward_to   = [prometheus.remote_write.monitoring.receiver]
+              }
+
+              loki.source.kubernetes "pods" {
+                targets    = discovery.relabel.pods.output
+                forward_to = [loki.write.monitoring.receiver]
+              }
+        controller:
+          # Network policies always let the node itself reach its pods.
+          hostNetwork: true
+          tolerations:
+            - operator: Exists
+          volumes:
+            extra:
+              - name: host
+                hostPath:
+                  path: /
+        extraObjects:
+          - apiVersion: v1
+            kind: ServiceAccount
+            metadata:
+              name: secrets
+          - apiVersion: external-secrets.io/v1
+            kind: ExternalSecret
+            metadata:
+              name: alloy
+            spec:
+              refreshInterval: 1m
+              secretStoreRef:
+                kind: ClusterSecretStore
+                name: openbao
+              data:
+                - secretKey: WRITE_TOKEN
+                  remoteRef:
+                    key: apps/monitoring/alloy
+                    property: token
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: monitoring
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    managedNamespaceMetadata:
+      labels:
+        pod-security.kubernetes.io/enforce: privileged
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true

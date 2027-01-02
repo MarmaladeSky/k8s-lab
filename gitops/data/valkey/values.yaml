@@ -23,3 +23,6 @@ valkey:
   haproxy:
     enabled: true
     replicas: 2
+
+  metrics:
+    enabled: true

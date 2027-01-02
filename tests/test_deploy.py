@@ -22,7 +22,7 @@ class DeploymentTests(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("deploy", script)
         self.lab = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.lab)
-        for directory in (self.lab.TF, self.lab.ROUTER, self.lab.MANAGEMENT, self.lab.TALOS):
+        for directory in (self.lab.TF, self.lab.MANAGEMENT, self.lab.TALOS):
             directory.mkdir(parents=True)
         self.lab.EXAMPLE.mkdir()
         for name in ("index.html", "Dockerfile", ".crow.yml"):
@@ -115,7 +115,7 @@ class DeploymentTests(unittest.TestCase):
             result = self.served_page
         elif args[0] == "ssh" and args[-1].startswith("bao operator init "):
             result = '{"root_token": "test-root-token"}'
-        elif args[0] == "ssh" and args[-1].endswith("identity/oidc/client/forgejo"):
+        elif args[0] == "ssh" and "identity/oidc/client/" in args[-1]:
             result = json.dumps({"data": self.openbao_client})
         elif args[0] == "ssh-keygen":
             if "-y" in args:
@@ -235,6 +235,7 @@ class DeploymentTests(unittest.TestCase):
             "generate_talos_config",
             "setup_access",
             "connect_forgejo_to_openbao",
+            "start_monitoring",
             "install_talos",
             "bootstrap_kubernetes",
             "install_cilium",
@@ -267,7 +268,7 @@ class DeploymentTests(unittest.TestCase):
                     self.assert_persistent_secrets(with_password=had_password)
                 else:
                     self.assertFalse(lab.SECRETS.exists())
-                for directory in (lab.TF, lab.ROUTER, lab.MANAGEMENT, lab.TALOS):
+                for directory in (lab.TF, lab.MANAGEMENT, lab.TALOS):
                     self.assertEqual(list(directory.iterdir()), [])
 
     def test_root_ca_survives_destroy_and_is_reused(self):
@@ -278,7 +279,13 @@ class DeploymentTests(unittest.TestCase):
             lab.destroy(yes=True)
             self.assert_persistent_secrets()
         subjects = [cmd[3] for cmd in self.commands if cmd[:2] == ("step", "certificate")]
-        deployment = [lab.GIT_NAME, lab.CI_NAME, lab.SECRETS_NAME, "k8s-lab gateway CA"]
+        deployment = [
+            lab.GIT_NAME,
+            lab.CI_NAME,
+            lab.SECRETS_NAME,
+            lab.MONITORING_NAMES[0],
+            "k8s-lab gateway CA",
+        ]
         self.assertEqual(subjects, ["k8s-lab root CA"] + deployment * 2)
 
     def test_crow_registration_and_credentials(self):
@@ -412,6 +419,18 @@ class DeploymentTests(unittest.TestCase):
         self.lab.deploy(yes=True)
         self.assertIn("oauth2_secret=test-openbao-secret", str(self.inputs))
         self.assertNotIn("test-openbao-secret", str(self.commands))
+
+    def test_monitoring_gets_its_secrets_only_through_stdin(self):
+        lab = self.lab
+        lab.deploy(yes=True)
+        tokens = [data for data in self.inputs if data and data.startswith("WRITE_TOKEN=")]
+        self.assertEqual(len(tokens), 4)
+        self.assertEqual(len(set(tokens)), 1)
+        password = lab.GRAFANA_PASSWORD.read_text()
+        grafana = next(data for data in self.inputs if data and "ADMIN_PASSWORD=" in data)
+        self.assertIn(f"ADMIN_PASSWORD={password}SECRET_KEY=", grafana)
+        for secret in (tokens[0].strip().split("=")[1], password.strip()):
+            self.assertNotIn(secret, str(self.commands))
 
     def test_refused_sign_in_source_stops_before_talos(self):
         self.source_redirect = ""

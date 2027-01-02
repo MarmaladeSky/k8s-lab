@@ -1,7 +1,8 @@
 # Local Kubernetes lab
 
-Terraform manages five libvirt networks, a NixOS router, Forgejo and OpenBao VMs
-and nine Talos VMs on a single KVM host. Each zone has one control plane and two workers.
+Terraform manages five libvirt networks, a NixOS router, VMs for Forgejo, OpenBao and
+monitoring, and nine Talos VMs on a single KVM host. Each zone has one control plane and
+two workers.
 
 | Network  | Bridge      | Subnet           | Host address  | Router interface | Router address |
 | -------- | ----------- | ---------------- | ------------- | ---------------- | -------------- |
@@ -13,9 +14,9 @@ and nine Talos VMs on a single KVM host. Each zone has one control plane and two
 
 The host provides NAT on `lab-wan` through `192.168.200.1`. The router provides
 DHCP, DNS, NTP and outbound NAT for management and the three Kubernetes zones.
-It routes traffic between zones and lets them reach management only at Forgejo on
-port `443` and the image cache on port `5000`. HAProxy serves the Kubernetes API on
-port `6443`.
+It routes traffic between zones and lets them reach management only at Forgejo,
+OpenBao and monitoring on port `443` and the image cache on port `5000`. HAProxy
+serves the Kubernetes API on port `6443`.
 
 Chrony serves the router's clock without external time servers. DHCP option 42
 advertises the router's address on each subnet. Existing guests pick it up at
@@ -194,7 +195,7 @@ application by its name.
    [route.yaml](gitops/apps/nginx/route.yaml). The policy there accepts traffic only from
    the Gateway.
 2. Add the name to the certificate in [gateway.yaml](platform/gateway/gateway.yaml) and to
-   the DNS records in the [router](infrastructure/router/flake.nix).
+   the DNS records in the [router](infrastructure/management/router.nix).
 
 cert-manager signs the certificate with a second CA, which can't sign for Forgejo, Crow CI
 or OpenBao.
@@ -282,6 +283,28 @@ kubectl --kubeconfig .secrets/kubeconfig -n postgres get cluster pg-blue -o json
 kubectl --kubeconfig .secrets/kubeconfig -n postgres delete --wait=false pvc/<replica> pod/<replica>
 ```
 
+## Monitoring
+
+Grafana at `https://grafana.lab.test` keeps metrics and logs for 14 days on its own VM, so
+they stay readable while the cluster is down. Choose OpenBao to sign in for 12 hours.
+Everyone can read all logs, including those of the VMs, and change nothing. `lab-admin`
+uses the password in `.secrets/grafana-admin-password`.
+
+Agents query the same data with their SSH key. Take `root-ca.crt` from `lab-admin/gitops`.
+
+```bash
+curl -G --cacert root-ca.crt --resolve grafana.lab.test:443:192.168.100.12 \
+  -H "X-JWT-Assertion: $(ssh -T -i <private key> token@192.168.100.11 grafana)" \
+  https://grafana.lab.test/api/datasources/proxy/uid/loki/loki/api/v1/query_range \
+  --data-urlencode 'query={namespace="nginx"}'
+```
+
+Alerts arrive at `https://ntfy.lab.test/alerts`. They and the dashboards are defined in
+[monitoring.nix](infrastructure/management/monitoring.nix).
+
+[Alloy](platform/argocd/alloy.yaml) collects the logs of every pod, and metrics from every
+container port named `metrics`.
+
 ## Prerequisites
 
 Use an x86-64 Linux host with KVM, system libvirt and Nix with flakes enabled.
@@ -354,8 +377,7 @@ mkdir -p .cache .secrets infrastructure/terraform/images
 truncate -s 20G .cache/images.img
 chmod 700 .secrets
 ssh-keygen -t ed25519 -f .secrets/k8s-lab -C k8s-lab
-mv .secrets/k8s-lab.pub infrastructure/router/admin.pub
-cp infrastructure/router/admin.pub infrastructure/management/admin.pub
+mv .secrets/k8s-lab.pub infrastructure/management/admin.pub
 step certificate create "k8s-lab root CA" .secrets/root-ca.crt .secrets/root-ca.key \
   --profile root-ca --not-after 87600h --no-password --insecure
 cp .secrets/root-ca.crt infrastructure/management/root-ca.crt
@@ -369,7 +391,7 @@ Read the node addresses directly from Terraform.
 ```bash
 echo 'jsonencode(local.router_inventory)' \
   | terraform -chdir=infrastructure/terraform console -no-color \
-  | jq -er 'fromjson' > infrastructure/router/inventory.json
+  | jq -er 'fromjson' > infrastructure/management/inventory.json
 ```
 
 Expect three reservations, one control plane and two workers per zone.
@@ -377,10 +399,8 @@ Expect three reservations, one control plane and two workers per zone.
 ### 3. Build the images
 
 ```bash
-cat infrastructure/router/inventory.json
-nix build path:./infrastructure/router#nixosConfigurations.router.config.system.build.images.qemu \
-  --out-link infrastructure/terraform/images/router
-for name in git identity; do
+cat infrastructure/management/inventory.json
+for name in router git identity monitoring; do
   nix build path:./infrastructure/management#nixosConfigurations.$name.config.system.build.images.qemu \
     --out-link infrastructure/terraform/images/$name
 done
@@ -436,7 +456,7 @@ ssh -i .secrets/k8s-lab -o UserKnownHostsFile=.secrets/known_hosts root@192.168.
   --username lab-admin --email lab-admin@lab.test --random-password
 ```
 
-Sign in with the printed password and add `infrastructure/router/admin.pub` as an
+Sign in with the printed password and add `infrastructure/management/admin.pub` as an
 SSH key in the user settings. Use the current Forgejo password to register
 Crow and start its server and agent. Then start OpenBao.
 
@@ -490,7 +510,7 @@ talosctl gen config k8s-lab https://192.168.200.2:6443 \
 Create the `access` repository with the cluster's public signing key.
 
 ```bash
-python3 -c 'import deploy; deploy.setup_access()'
+python3 -c 'import deploy; deploy.setup_access(); deploy.start_monitoring()'
 ```
 
 Apply the matching configuration and zone labels to each node in maintenance
@@ -558,7 +578,7 @@ helm upgrade --install argocd argo-cd --repo https://argoproj.github.io/argo-hel
   --version 10.20.15 --kubeconfig .secrets/kubeconfig -n argocd --create-namespace \
   -f platform/argocd/values.yaml \
   --set-file 'configs.tls.certificates.git\.lab\.test=.secrets/root-ca.crt' --wait
-python3 -c 'import deploy; deploy.install_external_secrets(); deploy.install_data_operators(); deploy.install_gateway(); deploy.store_secrets()'
+python3 -c 'import deploy; deploy.install_external_secrets(); deploy.install_data_operators(); deploy.install_gateway(); deploy.store_secrets(); deploy.deploy_applications("alloy", "kube-state-metrics")'
 kubectl --kubeconfig .secrets/kubeconfig apply -f platform/argocd/nginx.yaml
 python3 -c 'import deploy; deploy.deploy_data_services()'
 python3 -c 'import deploy; print(deploy.verify_deployment_pr(*deploy.setup_nginx_example(deploy.setup_gitops_bot())))'

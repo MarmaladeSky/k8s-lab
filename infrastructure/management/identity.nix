@@ -15,19 +15,25 @@ let
     file=$(${pkgs.gnugrep}/bin/grep -lF "$key" ${people}/*.pub)
     name=$(${pkgs.coreutils}/bin/basename "$file" .pub)
     token=$(${pkgs.openbao}/bin/bao token create -role=people -entity-alias="$name" -field=token)
-    if [[ ''${SSH_ORIGINAL_COMMAND:-} != kubernetes ]]; then
-      echo "$token"
-      exit
-    fi
     export VAULT_TOKEN=$token
-    ${pkgs.openbao}/bin/bao read -format=json identity/oidc/token/kubernetes | ${pkgs.jq}/bin/jq '{
-      apiVersion: "client.authentication.k8s.io/v1",
-      kind: "ExecCredential",
-      status: {
-        token: .data.token,
-        expirationTimestamp: (now + .data.ttl | todate)
-      }
-    }'
+    case ''${SSH_ORIGINAL_COMMAND:-} in
+      grafana)
+        ${pkgs.openbao}/bin/bao read -field=token identity/oidc/token/grafana
+        ;;
+      kubernetes)
+        ${pkgs.openbao}/bin/bao read -format=json identity/oidc/token/kubernetes | ${pkgs.jq}/bin/jq '{
+          apiVersion: "client.authentication.k8s.io/v1",
+          kind: "ExecCredential",
+          status: {
+            token: .data.token,
+            expirationTimestamp: (now + .data.ttl | todate)
+          }
+        }'
+        ;;
+      *)
+        echo "$token"
+        ;;
+    esac
   '';
 in
 {

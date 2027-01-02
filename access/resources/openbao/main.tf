@@ -87,17 +87,30 @@ resource "vault_mount" "secret" {
   type = "kv-v2"
 }
 
-resource "vault_identity_oidc_key" "lab" {
-  name               = "lab"
-  allowed_client_ids = ["kubernetes"]
+locals {
+  # Services that accept a token directly, without a browser.
+  token_services = toset(["grafana", "kubernetes"])
+
+  # Services with a website, and where each one expects people back after signing in.
+  websites = {
+    forgejo = "https://git.lab.test/user/oauth2/OpenBao/callback"
+    grafana = "https://grafana.lab.test/login/generic_oauth"
+  }
 }
 
-resource "vault_identity_oidc_role" "kubernetes" {
-  name      = "kubernetes"
+resource "vault_identity_oidc_key" "lab" {
+  name               = "lab"
+  allowed_client_ids = local.token_services
+}
+
+resource "vault_identity_oidc_role" "service" {
+  for_each = local.token_services
+
+  name      = each.key
   key       = vault_identity_oidc_key.lab.name
-  client_id = "kubernetes"
+  client_id = each.key
   ttl       = 300
-  template  = "{\"username\": {{identity.entity.name}}, \"groups\": {{identity.entity.groups.names}}}"
+  template  = "{\"username\": {{identity.entity.name}}, \"email\": {{identity.entity.metadata.email}}, \"groups\": {{identity.entity.groups.names}}}"
 }
 
 resource "vault_identity_oidc_scope" "profile" {
@@ -105,15 +118,17 @@ resource "vault_identity_oidc_scope" "profile" {
   template = "{\"nickname\": {{identity.entity.name}}, \"email\": {{identity.entity.metadata.email}}}"
 }
 
-resource "vault_identity_oidc_client" "forgejo" {
-  name          = "forgejo"
-  redirect_uris = ["https://git.lab.test/user/oauth2/OpenBao/callback"]
+resource "vault_identity_oidc_client" "website" {
+  for_each = local.websites
+
+  name          = each.key
+  redirect_uris = [each.value]
   assignments   = ["allow_all"]
 }
 
 resource "vault_identity_oidc_provider" "lab" {
   name               = "lab"
-  allowed_client_ids = [vault_identity_oidc_client.forgejo.client_id]
+  allowed_client_ids = [for client in vault_identity_oidc_client.website : client.client_id]
   scopes_supported   = [vault_identity_oidc_scope.profile.name]
 }
 
