@@ -16,6 +16,7 @@
         git = machine [ ./server.nix ./git.nix ];
         identity = machine [ ./server.nix ./identity.nix ];
         monitoring = machine [ ./server.nix ./monitoring.nix ];
+        agents = machine [ ./server.nix ./agents.nix ];
       };
     };
 }

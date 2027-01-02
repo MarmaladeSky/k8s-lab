@@ -76,6 +76,11 @@ in
       allowedUDPPorts = [ 53 67 123 ];
     });
 
+    # Agents use the Kubernetes API.
+    extraInputRules = ''
+      iifname "mgmt" ip saddr 192.168.100.13 tcp dport 6443 accept
+    '';
+
     # NAT allows outbound traffic. Kubernetes zones route to each other and to the management VMs.
     extraForwardRules = ''
       iifname "lan-*" oifname "lan-*" accept

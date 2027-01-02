@@ -36,7 +36,8 @@ KVM host
 ├── Management network · lab-mgmt
 │   ├── Git and CI       Forgejo · Crow CI
 │   ├── Identity         OpenBao · access job
-│   └── Monitoring       Grafana · Prometheus · Loki · ntfy
+│   ├── Monitoring       Grafana · Prometheus · Loki · ntfy
+│   └── Agents           Launcher · Claude Code · Codex · Pi
 └── Talos Kubernetes
     ├── az-a            cp-1 · worker-1 · worker-2
     ├── az-b            cp-2 · worker-3 · worker-4
@@ -110,9 +111,10 @@ effects of concurrent builds, indexing and backups.
 | Git and CI            |      1 |            2 |      4 GiB |           2 |      4 GiB |
 | Identity and secrets  |      1 |            1 |      1 GiB |           1 |      1 GiB |
 | Monitoring            |      1 |            2 |      2 GiB |           2 |      2 GiB |
+| Agents                |      1 |            2 |      4 GiB |           2 |      4 GiB |
 | Control planes        |      3 |            2 |      3 GiB |           6 |      9 GiB |
 | Workers               |      6 |            4 |      8 GiB |          24 |     48 GiB |
-| **Total**             | **13** |              |            |      **36** | **65 GiB** |
+| **Total**             | **14** |              |            |      **38** | **69 GiB** |
 
 ## Networking and names
 

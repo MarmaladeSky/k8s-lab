@@ -14,7 +14,7 @@
     {
       devShells.${system}.default = pkgs.mkShellNoCC {
         packages = with pkgs; [
-          python3
+          (python3.withPackages (python: [ python.cryptography python.pyyaml ]))
           nix
           terraform
           libvirt

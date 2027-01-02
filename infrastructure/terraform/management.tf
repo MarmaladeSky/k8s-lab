@@ -3,6 +3,12 @@ locals {
     git        = { mac = "52:54:00:04:00:10", vcpu = 4, memory = 6144 }
     identity   = { mac = "52:54:00:04:00:11", vcpu = 1, memory = 1024 }
     monitoring = { mac = "52:54:00:04:00:12", vcpu = 2, memory = 2048 }
+    agents     = { mac = "52:54:00:04:00:13", vcpu = 2, memory = 4096 }
+  }
+  # Terraform does not own these files, so they survive destroy.
+  persistent_disks = {
+    git    = "images.img"
+    agents = "agents.img"
   }
   # Inventory and teardown must also work before (or after) the images exist.
   management_images = {
@@ -100,12 +106,11 @@ resource "libvirt_domain" "management" {
 
         target = { dev = "vda", bus = "virtio" }
       }],
-      each.key == "git" ? [{
-        # Image cache. Terraform does not own this file, so it survives destroy.
+      [for disk in compact([lookup(local.persistent_disks, each.key, "")]) : {
         driver = { name = "qemu", type = "raw" }
-        source = { file = { file = abspath("${path.module}/../../.cache/images.img") } }
+        source = { file = { file = abspath("${path.module}/../../.cache/${disk}") } }
         target = { dev = "vdb", bus = "virtio" }
-      }] : []
+      }]
     )
   }
 }

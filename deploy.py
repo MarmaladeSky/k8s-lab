@@ -25,9 +25,10 @@ TF = ROOT / "infrastructure/terraform"
 MANAGEMENT = ROOT / "infrastructure/management"
 IMAGES = TF / "images"
 ROUTER_INVENTORY = MANAGEMENT / "inventory.json"
-IMAGE_NAMES = ("router", "git", "identity", "monitoring")
+IMAGE_NAMES = ("router", "git", "identity", "monitoring", "agents")
 TALOS = ROOT / "cluster/talos"
 CACHE_DISK = ROOT / ".cache/images.img"
+AGENTS_DISK = ROOT / ".cache/agents.img"
 SECRETS = ROOT / ".secrets"
 KEY = SECRETS / "k8s-lab"
 PUBLIC_KEY = MANAGEMENT / "admin.pub"
@@ -53,6 +54,7 @@ IDENTITY_IP = "192.168.100.11"
 SECRETS_NAME = "secrets.lab.test"
 MONITORING_IP = "192.168.100.12"
 MONITORING_NAMES = ("monitoring.lab.test", "grafana.lab.test", "ntfy.lab.test")
+AGENTS_IP = "192.168.100.13"
 FORGEJO_ADMIN = "lab-admin"
 ACCESS = ROOT / "access"
 ACCESS_FILES = (
@@ -80,7 +82,7 @@ MANAGEMENT_HOST_IP = "192.168.100.2"
 CONTROL_PLANES = ("cp-1", "cp-2", "cp-3")
 WORKERS = ("worker-1", "worker-2", "worker-3", "worker-4", "worker-5", "worker-6")
 NODES = CONTROL_PLANES + WORKERS
-VMS = ("lab-router", "lab-git", "lab-identity", "lab-monitoring") + NODES
+VMS = tuple(f"lab-{name}" for name in IMAGE_NAMES) + NODES
 SUBNETS = (
     "192.168.200.0/24",
     "192.168.100.0/24",
@@ -113,7 +115,7 @@ def deploy(yes):
     initialize_terraform()
     export_router_inventory()
     build_images()
-    create_cache_disk()
+    create_persistent_disks()
     provision_vms(yes)
     topology = export_topology()
     wait_for_router()
@@ -149,8 +151,8 @@ def deploy(yes):
 def destroy(yes):
     print(
         "Destroying this lab deletes all lab VMs, disks, "
-        "networks and temporary credentials. The root CA, Forgejo admin password "
-        "and image cache are kept."
+        "networks and temporary credentials. The root CA, Forgejo admin password, "
+        "image cache and agents' home folders are kept."
     )
     if not yes and input("Type destroy to continue: ") != "destroy":
         raise SystemExit("Cancelled.")
@@ -328,13 +330,13 @@ def build_images():
         )
 
 
-def create_cache_disk():
-    if CACHE_DISK.exists():
-        return
-    print("Creating the image cache disk")
-    CACHE_DISK.parent.mkdir(exist_ok=True)
-    CACHE_DISK.touch()
-    os.truncate(CACHE_DISK, 20 * 1024**3)
+def create_persistent_disks():
+    for disk in (CACHE_DISK, AGENTS_DISK):
+        if not disk.exists():
+            print(f"Creating {disk.name}")
+            disk.parent.mkdir(exist_ok=True)
+            disk.touch()
+            os.truncate(disk, 20 * 1024**3)
 
 
 def provision_vms(yes):
@@ -935,12 +937,13 @@ def store_secrets():
 
 def start_monitoring():
     host = f"root@{MONITORING_IP}"
-    wait_for("monitoring VM SSH", *SSH, host, "true")
+    for ip in (MONITORING_IP, AGENTS_IP):
+        wait_for(f"SSH on {ip}", *SSH, f"root@{ip}", "true")
     print("Starting Alloy on the VMs")
     # Alloy can only write metrics and logs with this token.
     token = secrets.token_urlsafe(32)
     openbao("kv put -mount=secret apps/monitoring/alloy token=-", token)
-    for ip in (ROUTER_IP, GIT_IP, IDENTITY_IP, MONITORING_IP):
+    for ip in (ROUTER_IP, GIT_IP, IDENTITY_IP, MONITORING_IP, AGENTS_IP):
         run(
             *SSH,
             f"root@{ip}",

@@ -223,7 +223,7 @@ class DeploymentTests(unittest.TestCase):
             "initialize_terraform",
             "export_router_inventory",
             "build_images",
-            "create_cache_disk",
+            "create_persistent_disks",
             "provision_vms",
             "export_topology",
             "wait_for_router",
@@ -429,7 +429,7 @@ class DeploymentTests(unittest.TestCase):
         lab = self.lab
         lab.deploy(yes=True)
         tokens = [data for data in self.inputs if data and data.startswith("WRITE_TOKEN=")]
-        self.assertEqual(len(tokens), 4)
+        self.assertEqual(len(tokens), 5)
         self.assertEqual(len(set(tokens)), 1)
         password = lab.GRAFANA_PASSWORD.read_text()
         grafana = next(data for data in self.inputs if data and "ADMIN_PASSWORD=" in data)
@@ -541,16 +541,18 @@ class DeploymentTests(unittest.TestCase):
         self.assertIn(f"key {lab.GIT_NAME}\ncertificate {lab.GIT_NAME}\n", self.inputs)
         self.assertIn(password + "\n", self.inputs)
 
-    def test_image_cache_survives_redeploy(self):
+    def test_image_cache_and_agents_survive_redeploy(self):
         lab = self.lab
         lab.deploy(yes=True)
-        self.assertEqual(lab.CACHE_DISK.stat().st_size, 20 * 1024**3)
-        with lab.CACHE_DISK.open("r+") as disk:
-            disk.write("cached")
+        for path in (lab.CACHE_DISK, lab.AGENTS_DISK):
+            self.assertEqual(path.stat().st_size, 20 * 1024**3)
+            with path.open("r+") as disk:
+                disk.write("kept")
         lab.destroy(yes=True)
         lab.deploy(yes=True)
-        with lab.CACHE_DISK.open() as disk:
-            self.assertEqual(disk.read(6), "cached")
+        for path in (lab.CACHE_DISK, lab.AGENTS_DISK):
+            with path.open() as disk:
+                self.assertEqual(disk.read(4), "kept")
 
     def test_talos_nodes_trust_root_ca(self):
         self.lab.deploy(yes=True)

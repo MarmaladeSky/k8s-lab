@@ -61,9 +61,17 @@ resource "gitea_team" "group" {
   repositories = [gitea_repository.tasks.name]
 }
 
-resource "gitea_team_members" "group" {
-  for_each = local.groups
+# One resource per member. Forgejo unassigns the tasks of everyone who leaves a team, even briefly.
+resource "gitea_team_membership" "person" {
+  for_each = merge([
+    for group, members in local.groups : {
+      for name in setintersection(members, keys(local.people)) : "${group}/${name}" => {
+        group = group
+        name  = name
+      }
+    }
+  ]...)
 
-  team_id = gitea_team.group[each.key].id
-  members = [for name in setintersection(each.value, keys(local.people)) : gitea_user.person[name].username]
+  team_id  = gitea_team.group[each.value.group].id
+  username = gitea_user.person[each.value.name].username
 }

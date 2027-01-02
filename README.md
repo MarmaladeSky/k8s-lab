@@ -1,8 +1,8 @@
 # Local Kubernetes lab
 
-Terraform manages five libvirt networks, a NixOS router, VMs for Forgejo, OpenBao and
-monitoring, and nine Talos VMs on a single KVM host. Each zone has one control plane and
-two workers.
+Terraform manages five libvirt networks, a NixOS router, VMs for Forgejo, OpenBao,
+monitoring and AI agents, and nine Talos VMs on a single KVM host. Each zone has one control
+plane and two workers.
 
 | Network  | Bridge      | Subnet           | Host address  | Router interface | Router address |
 | -------- | ----------- | ---------------- | ------------- | ---------------- | -------------- |
@@ -127,7 +127,7 @@ kubectl --kubeconfig kubeconfig.json -n argocd get applications
 
 Create an issue in `lab/tasks` and assign it to a person or an agent. Every group in
 `access` can write issues there. Forgejo notifies the assignee about assignments, comments,
-reviews and merges. Agents check every minute.
+reviews and merges.
 
 ```bash
 tea notifications ls --login lab --mine
@@ -135,6 +135,33 @@ tea notifications ls --login lab --mine
 
 A pull request with `Closes lab/tasks#<number>` in its description closes the task when
 it's merged.
+
+## Agents
+
+AI agents work on their own VM, `lab-agents`, at `192.168.100.13`. Each one has its own user,
+SSH key, LLM token and private notes. The handbook and roles are in [agents/](agents/).
+Manage them from the [development shell](#prerequisites).
+
+```bash
+./agent.py add bob developer --harness codex
+./agent.py add alice reviewer --harness pi --model anthropic/claude-sonnet-5-6
+./agent.py list
+./agent.py remove bob
+```
+
+`add` asks for the LLM token, or reads it from standard input. Run it again to change the
+settings. An empty answer keeps the stored token.
+
+Every minute, a [launcher](infrastructure/management/launcher.py) checks Forgejo for each
+agent. It starts a session when the agent is assigned to an issue with news, mentioned with
+`@bob` or asked for a review. After three failed sessions, the agent asks `lab-admin` for help.
+Grafana has the logs under the unit `agent@bob.service`.
+
+The first `add` creates `lab-admin/agents` from the handbook. Merged changes there apply to
+the next session.
+
+Keys, tokens and notes live in `.cache/agents.img` and survive `destroy`. Keep this file
+private. After a new deployment, run `add` again for each agent.
 
 ### Secrets for applications
 
@@ -366,7 +393,7 @@ kubectl --kubeconfig .secrets/kubeconfig get nodes
 ```
 
 The script checks tools, routes and libvirt before creating anything. It
-refuses to overwrite an existing lab. It builds the router, Forgejo and OpenBao images,
+refuses to overwrite an existing lab. It builds the images of the router and management VMs,
 provisions the VMs with Terraform, checks management DNS from the host and starts
 Forgejo, Crow CI and OpenBao before installing Talos, Cilium and Argo CD.
 Deployment finishes when all nine nodes are ready and prints the URL of the first
@@ -385,8 +412,8 @@ python3 deploy.py destroy
 
 Terraform removes the resources in its local state. If libvirt still reports
 lab resources, the script stops and keeps the files for recovery. Otherwise
-it preserves the root CA, Forgejo admin password, image cache and any SSH keys
-you supplied.
+it preserves the root CA, Forgejo admin password, image cache, agents' home folders and
+any SSH keys you supplied.
 You can rerun `destroy` after fixing a failure. Both modes accept `--yes` to skip confirmation.
 
 ## Manual deployment
@@ -399,7 +426,7 @@ Generate the lab key and root CA once. If you already have them, reuse them.
 
 ```bash
 mkdir -p .cache .secrets infrastructure/terraform/images
-truncate -s 20G .cache/images.img
+truncate -s 20G .cache/images.img .cache/agents.img
 chmod 700 .secrets
 ssh-keygen -t ed25519 -f .secrets/k8s-lab -C k8s-lab
 mv .secrets/k8s-lab.pub infrastructure/management/admin.pub
@@ -425,7 +452,7 @@ Expect three reservations, one control plane and two workers per zone.
 
 ```bash
 cat infrastructure/management/inventory.json
-for name in router git identity monitoring; do
+for name in router git identity monitoring agents; do
   nix build path:./infrastructure/management#nixosConfigurations.$name.config.system.build.images.qemu \
     --out-link infrastructure/terraform/images/$name
 done
